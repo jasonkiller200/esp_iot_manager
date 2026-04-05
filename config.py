@@ -26,6 +26,9 @@ class Config:
     API_RATE_LIMIT_WINDOW_SEC = int(os.getenv("API_RATE_LIMIT_WINDOW_SEC", "60"))
     INGEST_RATE_LIMIT_MAX = int(os.getenv("INGEST_RATE_LIMIT_MAX", "600"))
     BLYNK_ADMIN_RATE_LIMIT_MAX = int(os.getenv("BLYNK_ADMIN_RATE_LIMIT_MAX", "120"))
+    DASHBOARD_WRITE_RATE_LIMIT_MAX = int(
+        os.getenv("DASHBOARD_WRITE_RATE_LIMIT_MAX", "180")
+    )
 
     # 控制命令白名單（逗號分隔，例如 V10,V11,system）
     CONTROL_PIN_WHITELIST = os.getenv("CONTROL_PIN_WHITELIST", "")

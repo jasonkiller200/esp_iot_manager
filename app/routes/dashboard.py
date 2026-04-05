@@ -3,6 +3,8 @@ from flask_socketio import emit
 from app import db, socketio
 from app.mqtt_manager import mqtt_manager
 from app.auth import require_write_token
+from app.rate_limit import rate_limit
+from app.response_utils import error_response
 from app.models.device import Device
 from app.models.datastream import DataStream, DataPoint, HourlyAggregate
 from app.models.command import DeviceCommand
@@ -316,11 +318,12 @@ def api_device_stats(device_mac):
 
 
 @dashboard_bp.route("/device/<device_mac>/edit", methods=["POST"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
 @require_write_token()
 def edit_device(device_mac):
     """編輯設備資訊"""
     device = Device.query.filter_by(mac=device_mac).first_or_404()
-    data = request.json
+    data = request.get_json(silent=True) or {}
 
     if "name" in data:
         device.name = data["name"]
@@ -330,6 +333,7 @@ def edit_device(device_mac):
 
 
 @dashboard_bp.route("/device/<device_mac>/delete", methods=["POST"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
 @require_write_token()
 def delete_device(device_mac):
     """刪除設備及其所有數據"""
@@ -370,11 +374,12 @@ def db_health():
 
 
 @dashboard_bp.route("/datastream/<int:ds_id>/edit", methods=["POST"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
 @require_write_token()
 def edit_datastream(ds_id):
     """編輯數據流設定"""
     ds = DataStream.query.get_or_404(ds_id)
-    data = request.json
+    data = request.get_json(silent=True) or {}
 
     if "name" in data:
         ds.name = data["name"]
@@ -383,9 +388,23 @@ def edit_datastream(ds_id):
     if "color" in data:
         ds.color = data["color"]
     if "min_value" in data:
-        ds.min_value = float(data["min_value"])
+        try:
+            ds.min_value = float(data["min_value"])
+        except (TypeError, ValueError):
+            return error_response(
+                "min_value must be numeric",
+                code="INVALID_ARGUMENT",
+                http_status=400,
+            )
     if "max_value" in data:
-        ds.max_value = float(data["max_value"])
+        try:
+            ds.max_value = float(data["max_value"])
+        except (TypeError, ValueError):
+            return error_response(
+                "max_value must be numeric",
+                code="INVALID_ARGUMENT",
+                http_status=400,
+            )
 
     db.session.commit()
     return jsonify(
@@ -394,6 +413,7 @@ def edit_datastream(ds_id):
 
 
 @dashboard_bp.route("/device/<device_mac>/control", methods=["POST"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
 @require_write_token()
 def control_device(device_mac):
     """透過 MQTT 發送設備控制指令"""
@@ -404,25 +424,46 @@ def control_device(device_mac):
     value = data.get("value")
 
     if not pin:
-        return jsonify({"status": "error", "message": "pin is required"}), 400
+        return error_response(
+            "pin is required",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
 
     if value is None:
-        return jsonify({"status": "error", "message": "value is required"}), 400
+        return error_response(
+            "value is required",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
 
     if not _validate_pin(pin):
-        return jsonify({"status": "error", "message": "invalid pin"}), 400
+        return error_response(
+            "invalid pin",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
 
     if not _validate_control_value(value):
-        return jsonify({"status": "error", "message": "invalid control value"}), 400
+        return error_response(
+            "invalid control value",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
 
     whitelist = _pin_whitelist()
     if whitelist and pin not in whitelist:
-        return jsonify({"status": "error", "message": "pin is not allowed"}), 403
+        return error_response(
+            "pin is not allowed",
+            code="FORBIDDEN",
+            http_status=403,
+        )
 
     if not mqtt_manager.connected:
-        return (
-            jsonify({"status": "error", "message": "MQTT broker not connected"}),
-            503,
+        return error_response(
+            "MQTT broker not connected",
+            code="BROKER_DOWN",
+            http_status=503,
         )
 
     command_id = DeviceCommand.new_command_id()
@@ -442,7 +483,11 @@ def control_device(device_mac):
         command.status = "failed"
         command.error_message = "failed to publish command"
         db.session.commit()
-        return jsonify({"status": "error", "message": "failed to publish command"}), 500
+        return error_response(
+            "failed to publish command",
+            code="PUBLISH_FAILED",
+            http_status=500,
+        )
 
     command.status = "sent"
     command.sent_at = datetime.now(TAIPEI_TZ)
@@ -462,22 +507,26 @@ def control_device(device_mac):
 
 
 @dashboard_bp.route("/device/<device_mac>/reboot", methods=["POST"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
 @require_write_token()
 def reboot_device(device_mac):
     """透過 MQTT 發送設備重啟指令"""
     device = Device.query.filter_by(mac=device_mac).first_or_404()
 
     if not mqtt_manager.connected:
-        return (
-            jsonify({"status": "error", "message": "MQTT broker not connected"}),
-            503,
+        return error_response(
+            "MQTT broker not connected",
+            code="BROKER_DOWN",
+            http_status=503,
         )
 
     whitelist = _pin_whitelist()
     if whitelist and "system" not in whitelist:
-        return jsonify(
-            {"status": "error", "message": "system control is not allowed"}
-        ), 403
+        return error_response(
+            "system control is not allowed",
+            code="FORBIDDEN",
+            http_status=403,
+        )
 
     topic = f"devices/{device.mac}/control/system"
     command_id = DeviceCommand.new_command_id()
@@ -506,7 +555,11 @@ def reboot_device(device_mac):
         command.status = "failed"
         command.error_message = "failed to publish reboot"
         db.session.commit()
-        return jsonify({"status": "error", "message": "failed to publish reboot"}), 500
+        return error_response(
+            "failed to publish reboot",
+            code="PUBLISH_FAILED",
+            http_status=500,
+        )
 
     command.status = "sent"
     command.sent_at = datetime.now(TAIPEI_TZ)
