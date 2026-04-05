@@ -3,6 +3,8 @@ from app import db
 from app.models.device import Device
 from app.models.datastream import DataStream, DataPoint
 from app.auth import require_ingest_token, require_admin_token
+from app.rate_limit import rate_limit
+from app.response_utils import error_response
 from datetime import datetime, timezone, timedelta
 import json
 
@@ -14,6 +16,7 @@ blynk_bp = Blueprint("blynk", __name__)
 # ==================== Blynk 相容 API ====================
 
 @blynk_bp.route("/<device_token>/update/<pin>", methods=["GET"])
+@rate_limit("blynk_ingest", "INGEST_RATE_LIMIT_MAX", 600)
 @require_ingest_token()
 def blynk_update_pin(device_token, pin):
     """
@@ -22,7 +25,11 @@ def blynk_update_pin(device_token, pin):
     """
     value = request.args.get('value')
     if not value:
-        return jsonify({"error": "No value provided"}), 400
+        return error_response(
+            "value is required",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
     
     device = Device.query.filter_by(mac=device_token).first()
     if not device:
@@ -59,6 +66,7 @@ def blynk_update_pin(device_token, pin):
 
 
 @blynk_bp.route("/<device_token>/get/<pin>", methods=["GET"])
+@rate_limit("blynk_ingest", "INGEST_RATE_LIMIT_MAX", 600)
 @require_ingest_token()
 def blynk_get_pin(device_token, pin):
     """
@@ -82,6 +90,7 @@ def blynk_get_pin(device_token, pin):
 
 
 @blynk_bp.route("/<device_token>/data/<pin>", methods=["GET"])
+@rate_limit("blynk_ingest", "INGEST_RATE_LIMIT_MAX", 600)
 @require_ingest_token()
 def blynk_get_data(device_token, pin):
     """
@@ -134,6 +143,7 @@ def blynk_get_data(device_token, pin):
 
 
 @blynk_bp.route("/<device_token>/update", methods=["GET", "POST"])
+@rate_limit("blynk_ingest", "INGEST_RATE_LIMIT_MAX", 600)
 @require_ingest_token()
 def blynk_batch_update(device_token):
     """
@@ -179,6 +189,7 @@ def blynk_batch_update(device_token):
 
 
 @blynk_bp.route("/<device_token>/project", methods=["GET"])
+@rate_limit("blynk_ingest", "INGEST_RATE_LIMIT_MAX", 600)
 @require_ingest_token()
 def blynk_get_project(device_token):
     """
@@ -212,6 +223,7 @@ def blynk_get_project(device_token):
 # ==================== 管理 API (非 Blynk 標準) ====================
 
 @blynk_bp.route("/admin/datastream", methods=["POST"])
+@rate_limit("blynk_admin", "BLYNK_ADMIN_RATE_LIMIT_MAX", 120)
 @require_admin_token()
 def create_datastream():
     """
@@ -230,7 +242,11 @@ def create_datastream():
     data = request.json
     
     if not data.get('device_mac') or not data.get('pin'):
-        return jsonify({"error": "device_mac and pin are required"}), 400
+        return error_response(
+            "device_mac and pin are required",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
     
     datastream = DataStream.query.filter_by(
         device_mac=data['device_mac'],
@@ -255,6 +271,7 @@ def create_datastream():
 
 
 @blynk_bp.route("/admin/datastreams/<device_mac>", methods=["GET"])
+@rate_limit("blynk_admin", "BLYNK_ADMIN_RATE_LIMIT_MAX", 120)
 @require_admin_token()
 def list_datastreams(device_mac):
     """
@@ -279,6 +296,7 @@ def list_datastreams(device_mac):
 
 
 @blynk_bp.route("/admin/data/stats/<device_mac>/<pin>", methods=["GET"])
+@rate_limit("blynk_admin", "BLYNK_ADMIN_RATE_LIMIT_MAX", 120)
 @require_admin_token()
 def get_data_stats(device_mac, pin):
     """

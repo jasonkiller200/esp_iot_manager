@@ -1,6 +1,7 @@
 from functools import wraps
 import hmac
-from flask import current_app, request, jsonify, flash, redirect, url_for
+from flask import current_app, request, flash, redirect, url_for
+from app.response_utils import error_response
 
 
 def _get_bearer_token():
@@ -46,7 +47,11 @@ def require_write_token():
                 if not request.is_json:
                     flash("未授權：請先設定 WRITE_API_TOKEN", "danger")
                     return redirect(request.referrer or url_for("main.index"))
-                return jsonify({"status": "error", "message": "unauthorized"}), 401
+                return error_response(
+                    "unauthorized",
+                    code="UNAUTHORIZED",
+                    http_status=401,
+                )
 
             return fn(*args, **kwargs)
 
@@ -77,7 +82,11 @@ def require_api_token(config_key, fallback_keys=None):
 
             provided = _get_request_token()
             if not _token_matches(required, provided):
-                return jsonify({"status": "error", "message": "unauthorized"}), 401
+                return error_response(
+                    "unauthorized",
+                    code="UNAUTHORIZED",
+                    http_status=401,
+                )
 
             return fn(*args, **kwargs)
 

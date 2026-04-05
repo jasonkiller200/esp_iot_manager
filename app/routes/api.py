@@ -3,6 +3,8 @@ from app import db
 from app.models.device import Device
 from app.models.firmware import Firmware
 from app.auth import require_ingest_token
+from app.rate_limit import rate_limit
+from app.response_utils import error_response
 from datetime import datetime, timezone, timedelta
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
@@ -25,12 +27,17 @@ def ready():
 
 
 @api_bp.route("/update_status", methods=["POST"])
+@rate_limit("ingest", "INGEST_RATE_LIMIT_MAX", 600)
 @require_ingest_token()
 def update_status():
     data = request.get_json(silent=True) or {}
     mac = data.get("mac")
     if not mac:
-        return jsonify({"error": "No MAC"}), 400
+        return error_response(
+            "mac is required",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
 
     device = Device.query.filter_by(mac=mac).first()
     if not device:
