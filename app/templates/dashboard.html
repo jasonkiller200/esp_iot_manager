@@ -179,12 +179,11 @@ function openEditModal(mac, name) {
 function saveDeviceName() {
     const mac = document.getElementById('editMac').value;
     const name = document.getElementById('editName').value;
-    fetch(`/dashboard/device/${mac}/edit`, {
+    ApiClient.json(`/dashboard/device/${mac}/edit`, {
         method: 'POST',
-        headers: getWriteHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name })
     })
-    .then(res => res.json())
     .then(data => {
         if (data.status === 'error') {
             alert(`操作失敗：${data.message || '未授權或請求錯誤'}`);
@@ -195,16 +194,18 @@ function saveDeviceName() {
             if (el) el.textContent = data.name || mac;
             editModal.hide();
         }
+    })
+    .catch(err => {
+        alert(`操作失敗：${err.message}`);
     });
 }
 
 function deleteDevice(mac) {
     if (!confirm(`確定要刪除設備 ${mac} 嗎？此操作將刪除所有歷史數據。`)) return;
-    fetch(`/dashboard/device/${mac}/delete`, {
+    ApiClient.json(`/dashboard/device/${mac}/delete`, {
         method: 'POST',
-        headers: getWriteHeaders({ 'Content-Type': 'application/json' })
+        headers: { 'Content-Type': 'application/json' }
     })
-    .then(res => res.json())
     .then(data => {
         if (data.status === 'error') {
             alert(`刪除失敗：${data.message || '未授權或請求錯誤'}`);
@@ -215,6 +216,9 @@ function deleteDevice(mac) {
             if (node) node.remove();
             applyFilters();
         }
+    })
+    .catch(err => {
+        alert(`刪除失敗：${err.message}`);
     });
 }
 
@@ -298,8 +302,7 @@ function resetFilters() {
 }
 
 function refreshDevices() {
-    fetch('/dashboard/api/devices')
-        .then(res => res.json())
+    ApiClient.json('/dashboard/api/devices')
         .then(devices => {
             const map = new Map(devices.map(d => [d.mac, d]));
             document.querySelectorAll('.device-card').forEach(card => {

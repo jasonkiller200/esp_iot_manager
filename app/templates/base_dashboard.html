@@ -13,6 +13,7 @@
     {% block body %}{% endblock %}
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="{{ url_for('static', filename='js/app-client.js') }}"></script>
     <script src="{{ url_for('static', filename='js/dashboard-prefs.js') }}"></script>
     <script src="{{ url_for('static', filename='js/dashboard-widgets.js') }}"></script>
     {% block scripts %}{% endblock %}

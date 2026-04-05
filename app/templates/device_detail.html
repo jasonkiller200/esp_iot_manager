@@ -421,8 +421,7 @@ function loadChartData(pin) {
     const hours = cfg.timeRange;
     const url = `/dashboard/api/device/${deviceMac}/data/${pin}?hours=${hours}&limit=500&source=${sourceType}`;
 
-    return fetch(url)
-        .then(res => res.json())
+    return ApiClient.json(url)
         .then(data => {
             const points = data
                 .map(d => ({
@@ -466,12 +465,14 @@ function setAllWidgetType(style) {
 }
 
 function refreshAllData() {
-    fetch(`/dashboard/api/device/${deviceMac}/datastreams`)
-        .then(res => res.json())
+    ApiClient.json(`/dashboard/api/device/${deviceMac}/datastreams`)
         .then(streams => {
             streams.forEach(ds => {
                 if (ds.latest_value !== null) updateMetric(ds.pin, ds.latest_value, ds.latest_time);
             });
+        })
+        .catch(err => {
+            console.error('refreshAllData error', err);
         });
 }
 
@@ -497,14 +498,13 @@ function sendControlCommand() {
         return;
     }
 
-    fetch(`/dashboard/device/${deviceMac}/control`, {
+    ApiClient.json(`/dashboard/device/${deviceMac}/control`, {
         method: 'POST',
-        headers: getWriteHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin, value })
     })
-    .then(res => res.json().then(data => ({ ok: res.ok, data })))
-    .then(({ ok, data }) => {
-        if (!ok || data.status !== 'ok') {
+    .then(data => {
+        if (data.status !== 'ok') {
             setControlResult(`發送失敗：${data.message || '未知錯誤'}`, 'error');
             return;
         }
@@ -519,13 +519,12 @@ function sendControlCommand() {
 function rebootDevice() {
     if (!confirm('確定要重啟此設備嗎？')) return;
 
-    fetch(`/dashboard/device/${deviceMac}/reboot`, {
+    ApiClient.json(`/dashboard/device/${deviceMac}/reboot`, {
         method: 'POST',
-        headers: getWriteHeaders({ 'Content-Type': 'application/json' })
+        headers: { 'Content-Type': 'application/json' }
     })
-    .then(res => res.json().then(data => ({ ok: res.ok, data })))
-    .then(({ ok, data }) => {
-        if (!ok || data.status !== 'ok') {
+    .then(data => {
+        if (data.status !== 'ok') {
             setControlResult(`重啟命令失敗：${data.message || '未知錯誤'}`, 'error');
             return;
         }
@@ -558,17 +557,19 @@ function saveDsSettings() {
         max_value: document.getElementById('editDsMax').value
     };
 
-    fetch(`/dashboard/datastream/${id}/edit`, {
+    ApiClient.json(`/dashboard/datastream/${id}/edit`, {
         method: 'POST',
-        headers: getWriteHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
     })
-    .then(res => res.json())
     .then(data => {
         if (data.status === 'ok') {
             editDsModal.hide();
             location.reload();
         }
+    })
+    .catch(err => {
+        setControlResult(`更新資料流失敗：${err.message}`, 'error');
     });
 }
 
@@ -587,8 +588,7 @@ function refreshCommands() {
     if (status) qs.set('status', status);
     if (type) qs.set('type', type);
 
-    fetch(`/dashboard/device/${deviceMac}/commands?${qs.toString()}`)
-        .then(res => res.json())
+    ApiClient.json(`/dashboard/device/${deviceMac}/commands?${qs.toString()}`)
         .then(rows => {
             const tbody = document.getElementById('commandsTableBody');
             if (!rows.length) {

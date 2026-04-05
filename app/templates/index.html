@@ -181,7 +181,8 @@
 {% include "_write_token_helper.html" %}
 <script>
 function syncWriteTokenFields() {
-    const token = window.localStorage.getItem('esp_write_token') || '';
+    const auth = window.AuthStore ? window.AuthStore.getAuth() : null;
+    const token = auth ? (auth.token || '') : (window.localStorage.getItem('esp_write_token') || '');
     const uploadField = document.getElementById('uploadWriteToken');
     if (uploadField) uploadField.value = token;
     document.querySelectorAll('.write-token-field').forEach(el => {
@@ -193,30 +194,35 @@ function saveWriteToken() {
     const token = document.getElementById('writeTokenInput').value.trim();
     const actor = document.getElementById('actorInput').value.trim();
     if (!token) return;
-    window.localStorage.setItem('esp_write_token', token);
-    if (actor) {
-        window.localStorage.setItem('esp_actor', actor);
+    if (window.AuthStore) {
+        window.AuthStore.setAuth(token, actor, 8);
+    } else {
+        window.localStorage.setItem('esp_write_token', token);
+        if (actor) {
+            window.localStorage.setItem('esp_actor', actor);
+        }
     }
     syncWriteTokenFields();
-    alert('WRITE_API_TOKEN 已儲存到本機瀏覽器');
+    alert('WRITE_API_TOKEN 已儲存（8 小時後過期）');
 }
 
 function clearWriteToken() {
-    window.localStorage.removeItem('esp_write_token');
-    window.localStorage.removeItem('esp_actor');
+    if (window.AuthStore) {
+        window.AuthStore.clearAuth();
+    } else {
+        window.localStorage.removeItem('esp_write_token');
+        window.localStorage.removeItem('esp_actor');
+    }
     document.getElementById('writeTokenInput').value = '';
     document.getElementById('actorInput').value = '';
     syncWriteTokenFields();
 }
 
-const current = window.localStorage.getItem('esp_write_token') || '';
-if (current) {
-    document.getElementById('writeTokenInput').value = current;
-}
-const actor = window.localStorage.getItem('esp_actor') || '';
-if (actor) {
-    document.getElementById('actorInput').value = actor;
-}
+const auth = window.AuthStore ? window.AuthStore.getAuth() : null;
+const current = auth ? (auth.token || '') : (window.localStorage.getItem('esp_write_token') || '');
+const actor = auth ? (auth.actor || '') : (window.localStorage.getItem('esp_actor') || '');
+if (current) document.getElementById('writeTokenInput').value = current;
+if (actor) document.getElementById('actorInput').value = actor;
 syncWriteTokenFields();
 
 document.querySelectorAll('form').forEach((form) => {
