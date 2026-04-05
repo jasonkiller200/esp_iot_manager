@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify, current_app
 from app import db
 from app.models.device import Device
 from app.models.datastream import DataStream, DataPoint
+from app.auth import require_ingest_token, require_admin_token
 from datetime import datetime, timezone, timedelta
 import json
 
@@ -13,6 +14,7 @@ blynk_bp = Blueprint("blynk", __name__)
 # ==================== Blynk 相容 API ====================
 
 @blynk_bp.route("/<device_token>/update/<pin>", methods=["GET"])
+@require_ingest_token()
 def blynk_update_pin(device_token, pin):
     """
     Blynk API: 更新 Virtual Pin 值
@@ -57,6 +59,7 @@ def blynk_update_pin(device_token, pin):
 
 
 @blynk_bp.route("/<device_token>/get/<pin>", methods=["GET"])
+@require_ingest_token()
 def blynk_get_pin(device_token, pin):
     """
     Blynk API: 讀取 Virtual Pin 最新值
@@ -79,6 +82,7 @@ def blynk_get_pin(device_token, pin):
 
 
 @blynk_bp.route("/<device_token>/data/<pin>", methods=["GET"])
+@require_ingest_token()
 def blynk_get_data(device_token, pin):
     """
     Blynk API: 讀取歷史數據
@@ -130,6 +134,7 @@ def blynk_get_data(device_token, pin):
 
 
 @blynk_bp.route("/<device_token>/update", methods=["GET", "POST"])
+@require_ingest_token()
 def blynk_batch_update(device_token):
     """
     Blynk API: 批量更新多個 Pin
@@ -174,6 +179,7 @@ def blynk_batch_update(device_token):
 
 
 @blynk_bp.route("/<device_token>/project", methods=["GET"])
+@require_ingest_token()
 def blynk_get_project(device_token):
     """
     Blynk API: 獲取設備的所有 Datastream 定義
@@ -206,6 +212,7 @@ def blynk_get_project(device_token):
 # ==================== 管理 API (非 Blynk 標準) ====================
 
 @blynk_bp.route("/admin/datastream", methods=["POST"])
+@require_admin_token()
 def create_datastream():
     """
     管理 API: 創建/更新 DataStream 定義
@@ -248,6 +255,7 @@ def create_datastream():
 
 
 @blynk_bp.route("/admin/datastreams/<device_mac>", methods=["GET"])
+@require_admin_token()
 def list_datastreams(device_mac):
     """
     管理 API: 列出設備的所有 DataStream
@@ -271,6 +279,7 @@ def list_datastreams(device_mac):
 
 
 @blynk_bp.route("/admin/data/stats/<device_mac>/<pin>", methods=["GET"])
+@require_admin_token()
 def get_data_stats(device_mac, pin):
     """
     管理 API: 獲取數據統計

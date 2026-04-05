@@ -1,4 +1,5 @@
 import os
+from werkzeug.utils import secure_filename
 from flask import (
     Blueprint,
     render_template,
@@ -45,13 +46,19 @@ def upload_file():
         flash("沒有選擇檔案", "danger")
         return redirect(url_for("main.index"))
 
-    if not file.filename.endswith(".bin"):
+    original_name = file.filename or ""
+    safe_name = secure_filename(original_name)
+    if not safe_name or not safe_name.lower().endswith(".bin"):
         flash("只能上傳 .bin 檔案", "danger")
         return redirect(url_for("main.index"))
 
     try:
-        filename = file.filename
-        filepath = os.path.join(current_app.config["UPLOAD_FOLDER"], filename)
+        filename = safe_name
+        upload_root = os.path.realpath(current_app.config["UPLOAD_FOLDER"])
+        filepath = os.path.realpath(os.path.join(upload_root, filename))
+        if not filepath.startswith(upload_root + os.sep):
+            flash("上傳路徑不合法", "danger")
+            return redirect(url_for("main.index"))
         file.save(filepath)
 
         fw = Firmware(

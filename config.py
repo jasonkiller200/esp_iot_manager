@@ -11,6 +11,9 @@ class Config:
 
     # 寫入/控制操作保護 Token
     WRITE_API_TOKEN = os.getenv("WRITE_API_TOKEN", "")
+    INGEST_API_TOKEN = os.getenv("INGEST_API_TOKEN", "")
+    BLYNK_ADMIN_TOKEN = os.getenv("BLYNK_ADMIN_TOKEN", "")
+    MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH", str(32 * 1024 * 1024)))
 
     # MQTT 設定
     MQTT_BROKER_HOST = os.getenv("MQTT_BROKER_HOST", "localhost")
@@ -31,4 +34,6 @@ class Config:
                 warnings.append("SECRET_KEY is not set securely for production")
             if not cls.WRITE_API_TOKEN:
                 warnings.append("WRITE_API_TOKEN is empty in production")
+            if not cls.INGEST_API_TOKEN:
+                warnings.append("INGEST_API_TOKEN is empty in production")
         return warnings

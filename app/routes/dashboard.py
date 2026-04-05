@@ -336,6 +336,7 @@ def delete_device(device_mac):
     device = Device.query.filter_by(mac=device_mac).first_or_404()
 
     # 刪除關聯的數據點和數據流
+    DeviceCommand.query.filter_by(device_mac=device_mac).delete()
     DataPoint.query.filter_by(device_mac=device_mac).delete()
     HourlyAggregate.query.filter_by(device_mac=device_mac).delete()
     DataStream.query.filter_by(device_mac=device_mac).delete()
