@@ -8,9 +8,11 @@
  * 3. 監聽 Serial 輸入 'U' 觸發 OTA 更新
  */
 
-// --- 伺服器設定 ---
-const char* serverIP = "192.168.1.100";  // 你的電腦 IP
-const int serverPort = 5000;               // Flask 預設 Port
+// --- 伺服器與認證設定 ---
+const char* serverIP = "YOUR_SERVER_IP";
+const int serverPort = 5000;
+const char* ingestToken = "YOUR_INGEST_API_TOKEN";
+const char* adminToken = "YOUR_BLYNK_ADMIN_TOKEN";
 const char* currentVersion = "1.1.0";
 // -----------------
 
@@ -27,7 +29,8 @@ void setup() {
   Serial.println("=== ESP-IoT Manager Client Starting (ESP32) ===");
 
   // 啟用手機引導配網：首次上電會開 AP 讓手機填入 WiFi
-  iot.enableProvisioning(true, "ESP-IoT-Setup", "", 180);
+  iot.setApiTokens(ingestToken, adminToken);
+  iot.enableProvisioning(true, "ESP-IoT-Setup", "SetupPass123", 180);
 
   if (!iot.begin(currentVersion)) {
     Serial.println("[INIT] Failed to start. Please reboot and run provisioning again.");

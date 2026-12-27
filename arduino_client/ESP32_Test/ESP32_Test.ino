@@ -13,9 +13,11 @@
 #include <ESP_IoT_Manager.h>
 
 // ==================== 設定區 ====================
-// 伺服器設定
-const char* serverIP = "192.168.1.100";  // 修改為你的伺服器 IP
+// 伺服器與認證設定（對應主機 /etc/esp_iot_manager/.env）
+const char* serverIP = "YOUR_SERVER_IP";
 const int serverPort = 5000;
+const char* ingestToken = "YOUR_INGEST_API_TOKEN";
+const char* adminToken = "YOUR_BLYNK_ADMIN_TOKEN";
 
 // 發送間隔 (毫秒)
 const unsigned long sendInterval = 5000;  // 每 5 秒發送一次
@@ -62,7 +64,8 @@ void setup() {
   
   // 啟用手機引導配網（Captive Portal）
   // 第一次使用時，請用手機連接 ESP-IoT-Setup-XXXX，開啟彈出頁設定 WiFi
-  iot.enableProvisioning(true, "ESP-IoT-Setup", "", 180);
+  iot.setApiTokens(ingestToken, adminToken);
+  iot.enableProvisioning(true, "ESP-IoT-Setup", "SetupPass123", 180);
 
   // 初始化（含 WiFi 連線、心跳、WebSocket）
   if (iot.begin("1.1.0")) {

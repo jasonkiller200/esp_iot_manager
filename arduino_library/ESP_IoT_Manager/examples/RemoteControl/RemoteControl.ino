@@ -9,11 +9,15 @@
  * - system/reboot 指令
  */
 
-const char* serverIP = "192.168.1.100";
+const char* serverIP = "YOUR_SERVER_IP";
 const int serverPort = 5000;
+const char* ingestToken = "YOUR_INGEST_API_TOKEN";
+const char* adminToken = "YOUR_BLYNK_ADMIN_TOKEN";  // 僅 registerDatastream 需要
 
-const char* mqttHost = "192.168.1.100";
+const char* mqttHost = "YOUR_SERVER_IP";
 const uint16_t mqttPort = 1883;
+const char* mqttUser = "YOUR_DEVICE_MAC_OR_USER";
+const char* mqttPass = "YOUR_MQTT_PASSWORD";
 
 ESP_IoT_Manager iot(serverIP, serverPort);
 
@@ -44,7 +48,9 @@ void setup() {
   digitalWrite(LED_PIN, LOW);
   pinMode(PWM_PIN, OUTPUT);
 
-  iot.enableProvisioning(true, "ESP-IoT-Setup", "", 180);
+  iot.setApiTokens(ingestToken, adminToken);
+  iot.setMqttCredentials(mqttUser, mqttPass);
+  iot.enableProvisioning(true, "ESP-IoT-Setup", "SetupPass123", 180);
 
   if (!iot.begin("1.2.0")) {
     Serial.println("[INIT] failed");

@@ -174,6 +174,7 @@ void reportStatus() {
     
     http.begin(client, serverPath);
     http.addHeader("Content-Type", "application/json");
+    http.addHeader("X-API-Token", apiIngestToken);
     
     String jsonPayload = "{";
     jsonPayload += "\"mac\":\"" + deviceMac + "\",";
@@ -223,6 +224,7 @@ void checkForOTA() {
     String checkUrl = String(otaServer) + "/api/firmware/check?chip_type=ESP8266&version=" + String(FIRMWARE_VERSION);
     
     http.begin(client, checkUrl);
+    http.addHeader("X-API-Token", apiIngestToken);
     int httpCode = http.GET();
     
     if (httpCode == 200) {
@@ -267,6 +269,7 @@ void performOTA(String firmwareUrl) {
   WiFiClient client;
   HTTPClient http;
   http.begin(client, firmwareUrl);
+  http.addHeader("X-API-Token", apiIngestToken);
   
   int httpCode = http.GET();
   
@@ -281,14 +284,12 @@ void performOTA(String firmwareUrl) {
         Serial.println("Starting update...");
         
         size_t written = Update.writeStream(http.getStream());
-        
-        if (written == contentLength) {
-          Serial.println("Written : " + String(written) + " successfully");
-        } else {
-          Serial.println("Written only : " + String(written) + "/" + String(contentLength));
-        }
-        
-        if (Update.end(true)) {
+
+        if (written != (size_t)contentLength) {
+          Serial.println("Written only : " + String(written) + "/" + String(contentLength) + " - aborting OTA");
+          Update.end(false);
+          updateInProgress = false;
+        } else if (Update.end(true) && Update.isFinished()) {
           Serial.println("========================================");
           Serial.println("OTA Update successful! Rebooting...");
           Serial.println("========================================");

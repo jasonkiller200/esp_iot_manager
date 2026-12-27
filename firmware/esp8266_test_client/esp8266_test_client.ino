@@ -72,6 +72,7 @@ void reportStatus() {
 
     http.begin(client, url);
     http.addHeader("Content-Type", "application/json");
+    http.addHeader("X-API-Token", api_ingest_token);
 
     StaticJsonDocument<300> doc;
     doc["mac"] = mac_addr;
@@ -148,17 +149,38 @@ void startOTA(const char* filename) {
   Serial.printf("[OTA] Connecting to %s\n", url.c_str());
 
   WiFiClient client;
-  t_httpUpdate_return ret = ESPhttpUpdate.update(client, url);
+  HTTPClient http;
+  http.begin(client, url);
+  http.addHeader("X-API-Token", api_ingest_token);
 
-  switch (ret) {
-    case HTTP_UPDATE_FAILED:
-      Serial.printf("[OTA] FAILED. Error (%d): %s\n", ESPhttpUpdate.getLastError(), ESPhttpUpdate.getLastErrorString().c_str());
-      break;
-    case HTTP_UPDATE_NO_UPDATES:
-      Serial.println("[OTA] No updates available.");
-      break;
-    case HTTP_UPDATE_OK:
-      Serial.println("[OTA] SUCCESS. Device will reboot now.");
-      break;
+  int httpCode = http.GET();
+  if (httpCode != HTTP_CODE_OK) {
+    Serial.printf("[OTA] Download failed (HTTP %d)\n", httpCode);
+    http.end();
+    return;
+  }
+
+  int contentLength = http.getSize();
+  if (contentLength <= 0 || !Update.begin((size_t)contentLength)) {
+    Serial.println("[OTA] Invalid size or not enough flash space");
+    http.end();
+    return;
+  }
+
+  size_t written = Update.writeStream(http.getStream());
+  http.end();
+
+  if (written != (size_t)contentLength) {
+    Serial.printf("[OTA] Incomplete write (%u / %d), aborting\n", (unsigned int)written, contentLength);
+    Update.end(false);
+    return;
+  }
+
+  if (Update.end(true) && Update.isFinished()) {
+    Serial.println("[OTA] SUCCESS. Device will reboot now.");
+    delay(300);
+    ESP.restart();
+  } else {
+    Serial.println("[OTA] Verification failed, aborting.");
   }
 }

@@ -9,11 +9,15 @@
  * - 支援 dashboard 發送重啟命令（system/reboot）
  */
 
-const char* serverIP = "192.168.50.170";  // Flask server
+const char* serverIP = "YOUR_SERVER_IP";
 const int serverPort = 5000;
+const char* ingestToken = "YOUR_INGEST_API_TOKEN";
+const char* adminToken = "YOUR_BLYNK_ADMIN_TOKEN";  // 僅 registerDatastream 需要
 
-const char* mqttHost = "192.168.50.170";  // MQTT broker
+const char* mqttHost = "YOUR_SERVER_IP";
 const uint16_t mqttPort = 1883;
+const char* mqttUser = "YOUR_DEVICE_MAC_OR_USER";
+const char* mqttPass = "YOUR_MQTT_PASSWORD";
 
 ESP_IoT_Manager iot(serverIP, serverPort);
 
@@ -47,8 +51,12 @@ void setup() {
 
   pinMode(PWM_PIN, OUTPUT);
 
-  // 啟用手機引導配網（首次上電）
-  iot.enableProvisioning(true, "ESP-IoT-Setup", "", 180);
+  // 設定正式環境 API Token 與 MQTT 帳號密碼
+  iot.setApiTokens(ingestToken, adminToken);
+  iot.setMqttCredentials(mqttUser, mqttPass);
+
+  // 啟用手機引導配網（首次上電，配網 AP 密碼至少 8 碼）
+  iot.enableProvisioning(true, "ESP-IoT-Setup", "SetupPass123", 180);
 
   if (!iot.begin("1.2.0")) {
     Serial.println("[INIT] failed");
@@ -79,6 +87,7 @@ void loop() {
   // 範例：定期回報類比值
   static unsigned long lastReport = 0;
   if (millis() - lastReport > 5000) {
+    lastReport = millis();
     lastReport = millis();
 
 #ifdef ESP32
