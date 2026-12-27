@@ -118,6 +118,6 @@ curl -I http://127.0.0.1:5000/dashboard/
 curl -s -o /dev/null -w "%{http_code}\n" -X POST http://127.0.0.1:5000/api/update_status -H "Content-Type: application/json" -d '{"mac":"TEST"}'
 
 # 4. 測試手動熱備份與聚合
-sudo -u espiot bash -c 'set -a && source /etc/esp_iot_manager/.env && set +a && /opt/esp_iot_manager/venv/bin/python /opt/esp_iot_manager/backup_restore.py backup'
-sudo -u espiot bash -c 'set -a && source /etc/esp_iot_manager/.env && set +a && /opt/esp_iot_manager/venv/bin/python /opt/esp_iot_manager/aggregate_data.py --dry-run'
+sudo -u espiot bash -c 'set -a && source /etc/esp_iot_manager/.env && set +a && /opt/esp_iot_manager/venv/bin/python /opt/esp_iot_manager/scripts/backup_restore.py backup'
+sudo -u espiot bash -c 'set -a && source /etc/esp_iot_manager/.env && set +a && /opt/esp_iot_manager/venv/bin/python /opt/esp_iot_manager/scripts/aggregate_data.py --dry-run'
 ```

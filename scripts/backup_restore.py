@@ -11,14 +11,18 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import zipfile
 from datetime import timedelta
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
 from config import Config
 from app.time_utils import now_taipei_naive
 
-ROOT = os.path.abspath(os.path.dirname(__file__))
 BACKUP_DIR = os.getenv("BACKUP_DIR", os.path.join(ROOT, "backups"))
 UPLOAD_DIR = os.path.abspath(Config.UPLOAD_FOLDER)
 

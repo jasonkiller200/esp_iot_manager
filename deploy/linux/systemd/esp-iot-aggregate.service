@@ -9,4 +9,4 @@ Group=espiot
 WorkingDirectory=/opt/esp_iot_manager
 EnvironmentFile=/etc/esp_iot_manager/.env
 Environment=TZ=Asia/Taipei
-ExecStart=/opt/esp_iot_manager/venv/bin/python aggregate_data.py --raw-keep-days 7 --hourly-keep-days 730 --command-keep-days 90
+ExecStart=/opt/esp_iot_manager/venv/bin/python scripts/aggregate_data.py --raw-keep-days 7 --hourly-keep-days 730 --command-keep-days 90

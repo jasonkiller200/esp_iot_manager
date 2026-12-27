@@ -9,4 +9,4 @@ Group=espiot
 WorkingDirectory=/opt/esp_iot_manager
 EnvironmentFile=/etc/esp_iot_manager/.env
 Environment=TZ=Asia/Taipei
-ExecStart=/opt/esp_iot_manager/venv/bin/python backup_restore.py backup --keep-days 14
+ExecStart=/opt/esp_iot_manager/venv/bin/python scripts/backup_restore.py backup --keep-days 14

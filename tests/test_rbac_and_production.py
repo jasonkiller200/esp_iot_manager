@@ -14,7 +14,7 @@ from app.models.datastream import DataStream, DataPoint
 from app.models.command import DeviceCommand
 from app.time_utils import now_taipei_naive
 from app import rate_limit as rate_limit_module
-from aggregate_data import aggregate_raw_to_hourly_safe
+from scripts.aggregate_data import aggregate_raw_to_hourly_safe
 
 
 class ProdTestConfig(Config):
