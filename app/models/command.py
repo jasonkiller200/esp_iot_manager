@@ -1,21 +1,18 @@
-from app import db
-from datetime import datetime, timezone, timedelta
 import uuid
-
-TAIPEI_TZ = timezone(timedelta(hours=8))
-
-
-def get_taipei_time():
-    return datetime.now(TAIPEI_TZ)
+from app import db
+from app.time_utils import now_taipei_naive, format_taipei_iso
 
 
 class DeviceCommand(db.Model):
-    """設備控制命令追蹤（Week 3 lifecycle）"""
+    """設備控制命令追蹤（台灣時區）"""
 
     id = db.Column(db.Integer, primary_key=True)
     command_id = db.Column(db.String(36), unique=True, nullable=False, index=True)
     device_mac = db.Column(
-        db.String(20), db.ForeignKey("device.mac"), nullable=False, index=True
+        db.String(20),
+        db.ForeignKey("device.mac", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
 
     command_type = db.Column(db.String(20), nullable=False, default="control")
@@ -28,7 +25,7 @@ class DeviceCommand(db.Model):
     ack_event = db.Column(db.String(40))
     ack_message = db.Column(db.String(255))
 
-    created_at = db.Column(db.DateTime, default=get_taipei_time, index=True)
+    created_at = db.Column(db.DateTime, default=now_taipei_naive, index=True)
     sent_at = db.Column(db.DateTime)
     ack_at = db.Column(db.DateTime)
     timeout_at = db.Column(db.DateTime)
@@ -55,8 +52,8 @@ class DeviceCommand(db.Model):
             "ack_event": self.ack_event,
             "ack_message": self.ack_message,
             "error_message": self.error_message,
-            "created_at": self.created_at.isoformat() if self.created_at else None,
-            "sent_at": self.sent_at.isoformat() if self.sent_at else None,
-            "ack_at": self.ack_at.isoformat() if self.ack_at else None,
-            "timeout_at": self.timeout_at.isoformat() if self.timeout_at else None,
+            "created_at": format_taipei_iso(self.created_at),
+            "sent_at": format_taipei_iso(self.sent_at),
+            "ack_at": format_taipei_iso(self.ack_at),
+            "timeout_at": format_taipei_iso(self.timeout_at),
         }

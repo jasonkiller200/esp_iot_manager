@@ -11,10 +11,25 @@ env/
 dist/
 build/
 
-# Flask
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+mosquitto/config/passwords.txt
+mosquitto/data/
+mosquitto/log/
+secrets.h
+
+# Flask & Data
 instance/
+backups/
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 
 # IDE
 .vscode/
@@ -28,3 +43,4 @@ Thumbs.db
 
 # Arduino
 *.ino.bin
+firmware/*.bin

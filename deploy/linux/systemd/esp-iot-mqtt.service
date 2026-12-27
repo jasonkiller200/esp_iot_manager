@@ -1,0 +1,21 @@
+[Unit]
+Description=ESP IoT Manager Dedicated MQTT Consumer Worker
+After=network-online.target postgresql.service redis-server.service mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=espiot
+Group=espiot
+WorkingDirectory=/opt/esp_iot_manager
+EnvironmentFile=/etc/esp_iot_manager/.env
+Environment=TZ=Asia/Taipei
+Environment=ENABLE_MQTT_WORKER=1
+ExecStart=/opt/esp_iot_manager/venv/bin/python mqtt_worker.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

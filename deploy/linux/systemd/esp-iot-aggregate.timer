@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ESP IoT Manager aggregation every hour at :05 (Asia/Taipei)
+
+[Timer]
+OnCalendar=*-*-* *:05:00
+Persistent=true
+Unit=esp-iot-aggregate.service
+
+[Install]
+WantedBy=timers.target

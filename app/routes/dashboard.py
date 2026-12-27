@@ -1,27 +1,52 @@
+import json
+import logging
+import re
+from datetime import timedelta
 from flask import Blueprint, render_template, jsonify, request, current_app
-from flask_socketio import emit
+from flask_socketio import emit, join_room
+from sqlalchemy import func, and_
+
 from app import db, socketio
 from app.mqtt_manager import mqtt_manager
-from app.auth import require_write_token
+from app.auth import (
+    require_role,
+    require_write_token,
+    require_admin_token,
+    get_current_user,
+    _is_auth_disabled,
+    _match_any_configured_token,
+)
 from app.rate_limit import rate_limit
 from app.response_utils import error_response
 from app.models.device import Device
 from app.models.datastream import DataStream, DataPoint, HourlyAggregate
 from app.models.command import DeviceCommand
-from datetime import datetime, timezone, timedelta
-from sqlalchemy import func
-import json
-import re
+from app.time_utils import (
+    now_taipei_naive,
+    ensure_taipei_naive,
+    format_taipei_iso,
+)
 
+logger = logging.getLogger(__name__)
 dashboard_bp = Blueprint("dashboard", __name__)
 
-TAIPEI_TZ = timezone(timedelta(hours=8))
+COLOR_HEX_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _parse_bounded_int(raw, default, min_val, max_val):
+    if raw is None or raw == "":
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return max(min_val, min(max_val, val))
 
 
 def _request_actor():
-    actor = request.headers.get("X-Actor")
-    if actor:
-        return actor[:64]
+    user = get_current_user()
+    if user:
+        return user.username[:64]
     return "api_token"
 
 
@@ -40,7 +65,6 @@ def _validate_control_value(value):
     text = str(value)
     if len(text) > 32:
         return False
-    # 允許數字、ON/OFF/HIGH/LOW/true/false
     if re.match(r"^-?\d+(\.\d+)?$", text):
         return True
     if text.upper() in {"ON", "OFF", "HIGH", "LOW", "TRUE", "FALSE"}:
@@ -48,7 +72,29 @@ def _validate_control_value(value):
     return False
 
 
+def _latest_datapoints_map(device_macs=None):
+    """批次取得每個 (device_mac, pin) 的最新一筆 DataPoint，消除 N+1 查詢。"""
+    subq = db.session.query(
+        DataPoint.device_mac.label("device_mac"),
+        DataPoint.pin.label("pin"),
+        func.max(DataPoint.id).label("max_id"),
+    )
+    if device_macs is not None:
+        if not device_macs:
+            return {}
+        subq = subq.filter(DataPoint.device_mac.in_(device_macs))
+    subq = subq.group_by(DataPoint.device_mac, DataPoint.pin).subquery()
+
+    rows = (
+        db.session.query(DataPoint)
+        .join(subq, DataPoint.id == subq.c.max_id)
+        .all()
+    )
+    return {(r.device_mac, r.pin): r for r in rows}
+
+
 @dashboard_bp.route("/")
+@require_role("viewer")
 def index():
     """儀表板首頁 - 顯示所有設備"""
     devices = Device.query.order_by(Device.last_seen.desc()).all()
@@ -63,7 +109,6 @@ def index():
     for mac in device_pins:
         device_pins[mac] = sorted(set(device_pins[mac]))
 
-    # 計算設備統計
     total_devices = len(devices)
     online_devices = sum(1 for d in devices if d.is_online())
 
@@ -78,6 +123,7 @@ def index():
 
 
 @dashboard_bp.route("/device/<device_mac>")
+@require_role("viewer")
 def device_detail(device_mac):
     """設備詳細頁面 - 顯示即時數據和圖表"""
     device = Device.query.filter_by(mac=device_mac).first_or_404()
@@ -85,15 +131,8 @@ def device_detail(device_mac):
     datastreams = DataStream.query.filter_by(device_mac=device_mac).all()
 
     devices_json = [
-        {
-            "mac": d.mac,
-            "name": d.name,
-            "chip_type": d.chip_type,
-        }
-        for d in devices
+        {"mac": d.mac, "name": d.name, "chip_type": d.chip_type} for d in devices
     ]
-
-    # 將 DataStream 轉換為可序列化的字典列表
     datastreams_json = [
         {
             "id": ds.id,
@@ -119,16 +158,16 @@ def device_detail(device_mac):
 
 
 @dashboard_bp.route("/api/devices")
+@require_role("viewer")
 def api_devices():
     """API: 獲取所有設備狀態"""
-    devices = Device.query.all()
+    devices = Device.query.order_by(Device.last_seen.desc()).all()
     datastream_rows = db.session.query(DataStream.device_mac, DataStream.pin).all()
     device_pins = {}
     for device_mac, pin in datastream_rows:
         device_pins.setdefault(device_mac, []).append(pin)
 
     result = []
-
     for device in devices:
         result.append(
             {
@@ -137,29 +176,68 @@ def api_devices():
                 "ip": device.ip,
                 "version": device.version,
                 "chip_type": device.chip_type,
-                "last_seen": device.last_seen.isoformat() if device.last_seen else None,
+                "last_seen": format_taipei_iso(device.last_seen),
                 "is_online": device.is_online(),
                 "pins": sorted(set(device_pins.get(device.mac, []))),
             }
         )
+    return jsonify(result)
 
+
+@dashboard_bp.route("/api/devices/summary")
+@require_role("viewer")
+def api_devices_summary():
+    """批次 API: 一次回傳所有設備與其 DataStream 最新值（供即時監控牆避免 N+1 請求）"""
+    devices = Device.query.order_by(Device.last_seen.desc()).all()
+    macs = [d.mac for d in devices]
+    datastreams = DataStream.query.filter(DataStream.device_mac.in_(macs)).all() if macs else []
+    latest_map = _latest_datapoints_map(macs)
+
+    streams_by_mac = {}
+    for ds in datastreams:
+        latest = latest_map.get((ds.device_mac, ds.pin))
+        streams_by_mac.setdefault(ds.device_mac, []).append(
+            {
+                "id": ds.id,
+                "pin": ds.pin,
+                "name": ds.name,
+                "data_type": ds.data_type,
+                "min": ds.min_value,
+                "max": ds.max_value,
+                "unit": ds.unit,
+                "color": ds.color,
+                "latest_value": latest.value if latest else None,
+                "latest_time": format_taipei_iso(latest.timestamp) if latest else None,
+            }
+        )
+
+    result = []
+    for d in devices:
+        result.append(
+            {
+                "mac": d.mac,
+                "name": d.name,
+                "ip": d.ip,
+                "version": d.version,
+                "chip_type": d.chip_type,
+                "last_seen": format_taipei_iso(d.last_seen),
+                "is_online": d.is_online(),
+                "datastreams": streams_by_mac.get(d.mac, []),
+            }
+        )
     return jsonify(result)
 
 
 @dashboard_bp.route("/api/device/<device_mac>/datastreams")
+@require_role("viewer")
 def api_device_datastreams(device_mac):
-    """API: 獲取設備的所有 DataStream"""
+    """API: 獲取設備的所有 DataStream 與最新值（單次批次查詢）"""
     datastreams = DataStream.query.filter_by(device_mac=device_mac).all()
+    latest_map = _latest_datapoints_map([device_mac])
 
     result = []
     for ds in datastreams:
-        # 獲取最新值
-        latest = (
-            DataPoint.query.filter_by(device_mac=device_mac, pin=ds.pin)
-            .order_by(DataPoint.timestamp.desc())
-            .first()
-        )
-
+        latest = latest_map.get((device_mac, ds.pin))
         result.append(
             {
                 "id": ds.id,
@@ -171,24 +249,29 @@ def api_device_datastreams(device_mac):
                 "unit": ds.unit,
                 "color": ds.color,
                 "latest_value": latest.value if latest else None,
-                "latest_time": latest.timestamp.isoformat() if latest else None,
+                "latest_time": format_taipei_iso(latest.timestamp) if latest else None,
             }
         )
-
     return jsonify(result)
 
 
 @dashboard_bp.route("/api/device/<device_mac>/data/<pin>")
+@require_role("viewer")
 def api_device_data(device_mac, pin):
-    """API: 獲取指定 Pin 的歷史數據"""
-    hours = int(request.args.get("hours", 1))
-    limit = int(request.args.get("limit", 500))
-    source = request.args.get("source", "raw")
-    bucket_minutes = max(1, int(request.args.get("bucket_minutes", 5)))
+    """API: 獲取指定 Pin 的歷史數據（附參數邊界保護）"""
+    hours = _parse_bounded_int(request.args.get("hours"), 1, 1, 720)
+    limit = _parse_bounded_int(request.args.get("limit"), 500, 1, 2000)
+    bucket_minutes = _parse_bounded_int(request.args.get("bucket_minutes"), 5, 1, 1440)
+    if hours is None or limit is None or bucket_minutes is None:
+        return error_response(
+            "hours, limit, and bucket_minutes must be integers",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
 
-    cutoff = datetime.now(TAIPEI_TZ) - timedelta(hours=hours)
+    source = (request.args.get("source") or "raw").strip().lower()
+    cutoff = now_taipei_naive() - timedelta(hours=hours)
 
-    # 自動來源切換：長時段優先查詢小時聚合
     if source == "auto":
         source = "hourly" if hours > 24 else "raw"
 
@@ -203,20 +286,19 @@ def api_device_data(device_mac, pin):
             .limit(limit)
             .all()
         )
-
-        result = []
-        for row in rows:
-            result.append(
+        return jsonify(
+            [
                 {
-                    "timestamp": row.hour_bucket.isoformat(),
+                    "timestamp": format_taipei_iso(row.hour_bucket),
                     "value": row.avg_value,
                     "count": row.count,
                     "min": row.min_value,
                     "max": row.max_value,
                     "last": row.last_value,
                 }
-            )
-        return jsonify(result)
+                for row in rows
+            ]
+        )
 
     data_points = (
         DataPoint.query.filter(
@@ -229,71 +311,108 @@ def api_device_data(device_mac, pin):
         .all()
     )
 
-    def parse_value(raw_value):
-        try:
-            return float(raw_value)
-        except (TypeError, ValueError):
-            return None
-
     if source == "aggregated":
         buckets = {}
         for dp in data_points:
-            numeric = parse_value(dp.value)
-            if numeric is None:
+            try:
+                numeric = float(dp.value)
+            except (TypeError, ValueError):
                 continue
-
-            ts = dp.timestamp
+            ts = ensure_taipei_naive(dp.timestamp)
             minute_slot = (ts.minute // bucket_minutes) * bucket_minutes
             bucket_ts = ts.replace(minute=minute_slot, second=0, microsecond=0)
-            key = bucket_ts.isoformat()
-
+            key = format_taipei_iso(bucket_ts)
             bucket = buckets.get(key)
             if bucket is None:
-                buckets[key] = {
-                    "timestamp": bucket_ts.isoformat(),
-                    "sum": numeric,
-                    "count": 1,
-                }
+                buckets[key] = {"timestamp": key, "sum": numeric, "count": 1}
             else:
                 bucket["sum"] += numeric
                 bucket["count"] += 1
 
-        result = []
-        for key in sorted(buckets.keys()):
-            item = buckets[key]
-            result.append(
+        return jsonify(
+            [
                 {
-                    "timestamp": item["timestamp"],
-                    "value": item["sum"] / item["count"],
-                    "count": item["count"],
+                    "timestamp": buckets[k]["timestamp"],
+                    "value": buckets[k]["sum"] / buckets[k]["count"],
+                    "count": buckets[k]["count"],
                 }
-            )
-        return jsonify(result)
+                for k in sorted(buckets.keys())
+            ]
+        )
 
-    result = []
-    for dp in data_points:
-        result.append({"timestamp": dp.timestamp.isoformat(), "value": dp.value})
-
-    return jsonify(result)
+    return jsonify(
+        [
+            {"timestamp": format_taipei_iso(dp.timestamp), "value": dp.value}
+            for dp in data_points
+        ]
+    )
 
 
 @dashboard_bp.route("/api/device/<device_mac>/stats")
+@require_role("viewer")
 def api_device_stats(device_mac):
-    """API: 獲取設備數據統計"""
-    hours = int(request.args.get("hours", 24))
-    cutoff = datetime.now(TAIPEI_TZ) - timedelta(hours=hours)
+    """API: 獲取設備數據統計（長時段優先用 HourlyAggregate，避免全表載入記憶體）"""
+    hours = _parse_bounded_int(request.args.get("hours"), 24, 1, 720)
+    if hours is None:
+        return error_response(
+            "hours must be an integer",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
 
-    # 獲取所有 DataStream
+    cutoff = now_taipei_naive() - timedelta(hours=hours)
     datastreams = DataStream.query.filter_by(device_mac=device_mac).all()
+    latest_map = _latest_datapoints_map([device_mac])
 
     result = {}
-    for ds in datastreams:
-        points = DataPoint.query.filter(
-            DataPoint.device_mac == device_mac,
-            DataPoint.pin == ds.pin,
-            DataPoint.timestamp >= cutoff,
-        ).all()
+    if hours > 24:
+        agg_rows = (
+            db.session.query(
+                HourlyAggregate.pin,
+                func.sum(HourlyAggregate.count),
+                func.min(HourlyAggregate.min_value),
+                func.max(HourlyAggregate.max_value),
+                func.avg(HourlyAggregate.avg_value),
+            )
+            .filter(
+                HourlyAggregate.device_mac == device_mac,
+                HourlyAggregate.hour_bucket >= cutoff,
+            )
+            .group_by(HourlyAggregate.pin)
+            .all()
+        )
+        ds_by_pin = {ds.pin: ds for ds in datastreams}
+        for pin, cnt, min_v, max_v, avg_v in agg_rows:
+            if not cnt:
+                continue
+            latest_dp = latest_map.get((device_mac, pin))
+            latest_val = None
+            if latest_dp:
+                try:
+                    latest_val = float(latest_dp.value)
+                except (TypeError, ValueError):
+                    latest_val = None
+            result[pin] = {
+                "name": ds_by_pin[pin].name if pin in ds_by_pin else pin,
+                "count": int(cnt),
+                "min": float(min_v) if min_v is not None else None,
+                "max": float(max_v) if max_v is not None else None,
+                "avg": float(avg_v) if avg_v is not None else None,
+                "latest": latest_val,
+            }
+        return jsonify(result)
 
+    for ds in datastreams:
+        points = (
+            DataPoint.query.filter(
+                DataPoint.device_mac == device_mac,
+                DataPoint.pin == ds.pin,
+                DataPoint.timestamp >= cutoff,
+            )
+            .order_by(DataPoint.timestamp.desc())
+            .limit(5000)
+            .all()
+        )
         if not points:
             continue
 
@@ -301,7 +420,7 @@ def api_device_stats(device_mac):
         for p in points:
             try:
                 values.append(float(p.value))
-            except ValueError:
+            except (TypeError, ValueError):
                 pass
 
         if values:
@@ -311,7 +430,7 @@ def api_device_stats(device_mac):
                 "min": min(values),
                 "max": max(values),
                 "avg": sum(values) / len(values),
-                "latest": values[-1],
+                "latest": values[0],
             }
 
     return jsonify(result)
@@ -319,14 +438,14 @@ def api_device_stats(device_mac):
 
 @dashboard_bp.route("/device/<device_mac>/edit", methods=["POST"])
 @rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
-@require_write_token()
+@require_write_token("operator")
 def edit_device(device_mac):
-    """編輯設備資訊"""
+    """編輯設備資訊（Operator 以上）"""
     device = Device.query.filter_by(mac=device_mac).first_or_404()
     data = request.get_json(silent=True) or {}
 
     if "name" in data:
-        device.name = data["name"]
+        device.name = str(data["name"]).strip()[:50]
 
     db.session.commit()
     return jsonify({"status": "ok", "name": device.name})
@@ -334,59 +453,80 @@ def edit_device(device_mac):
 
 @dashboard_bp.route("/device/<device_mac>/delete", methods=["POST"])
 @rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
-@require_write_token()
+@require_write_token("admin")
 def delete_device(device_mac):
-    """刪除設備及其所有數據"""
+    """刪除設備及其所有數據（僅 Admin）"""
     device = Device.query.filter_by(mac=device_mac).first_or_404()
 
-    # 刪除關聯的數據點和數據流
-    DeviceCommand.query.filter_by(device_mac=device_mac).delete()
-    DataPoint.query.filter_by(device_mac=device_mac).delete()
-    HourlyAggregate.query.filter_by(device_mac=device_mac).delete()
-    DataStream.query.filter_by(device_mac=device_mac).delete()
-
-    db.session.delete(device)
-    db.session.commit()
+    try:
+        DeviceCommand.query.filter_by(device_mac=device_mac).delete()
+        DataPoint.query.filter_by(device_mac=device_mac).delete()
+        HourlyAggregate.query.filter_by(device_mac=device_mac).delete()
+        DataStream.query.filter_by(device_mac=device_mac).delete()
+        db.session.delete(device)
+        db.session.commit()
+        mqtt_manager.invalidate_device_cache(device_mac)
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to delete device %s", device_mac)
+        return error_response(
+            "failed to delete device",
+            code="INTERNAL_ERROR",
+            http_status=500,
+        )
 
     return jsonify({"status": "ok"})
 
 
 @dashboard_bp.route("/admin/db-health", methods=["GET"])
+@rate_limit("admin_health", "BLYNK_ADMIN_RATE_LIMIT_MAX", 60)
+@require_admin_token()
 def db_health():
-    """簡易 DB 健康檢查（供維運與排程驗證）"""
+    """DB 健康檢查（僅 Admin，避免未授權全表掃描與錯誤細節外洩）"""
     try:
-        raw_count = DataPoint.query.count()
-        hourly_count = HourlyAggregate.query.count()
+        db.session.execute(db.text("SELECT 1"))
         latest_raw = db.session.query(func.max(DataPoint.timestamp)).scalar()
         latest_hourly = db.session.query(func.max(HourlyAggregate.hour_bucket)).scalar()
+        device_count = Device.query.count()
 
         return jsonify(
             {
                 "status": "ok",
-                "raw_count": raw_count,
-                "hourly_count": hourly_count,
-                "latest_raw": latest_raw.isoformat() if latest_raw else None,
-                "latest_hourly": latest_hourly.isoformat() if latest_hourly else None,
+                "device_count": device_count,
+                "latest_raw": format_taipei_iso(latest_raw),
+                "latest_hourly": format_taipei_iso(latest_hourly),
             }
         )
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
+    except Exception:
+        logger.exception("DB health check failed")
+        return error_response(
+            "database health check failed",
+            code="DB_UNHEALTHY",
+            http_status=500,
+        )
 
 
 @dashboard_bp.route("/datastream/<int:ds_id>/edit", methods=["POST"])
 @rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
-@require_write_token()
+@require_write_token("operator")
 def edit_datastream(ds_id):
-    """編輯數據流設定"""
+    """編輯數據流設定（Operator 以上）"""
     ds = DataStream.query.get_or_404(ds_id)
     data = request.get_json(silent=True) or {}
 
     if "name" in data:
-        ds.name = data["name"]
+        ds.name = str(data["name"]).strip()[:50]
     if "unit" in data:
-        ds.unit = data["unit"]
+        ds.unit = str(data["unit"]).strip()[:20]
     if "color" in data:
-        ds.color = data["color"]
+        color = str(data["color"]).strip()
+        if not COLOR_HEX_PATTERN.match(color):
+            return error_response(
+                "color must be hex format (#RRGGBB)",
+                code="INVALID_ARGUMENT",
+                http_status=400,
+            )
+        ds.color = color
     if "min_value" in data:
         try:
             ds.min_value = float(data["min_value"])
@@ -414,84 +554,55 @@ def edit_datastream(ds_id):
 
 @dashboard_bp.route("/device/<device_mac>/control", methods=["POST"])
 @rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
-@require_write_token()
+@require_write_token("operator")
 def control_device(device_mac):
-    """透過 MQTT 發送設備控制指令"""
+    """透過 MQTT 發送設備控制指令（Operator 以上）"""
     device = Device.query.filter_by(mac=device_mac).first_or_404()
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
 
     pin = (data.get("pin") or "").strip()
     value = data.get("value")
 
     if not pin:
-        return error_response(
-            "pin is required",
-            code="INVALID_ARGUMENT",
-            http_status=400,
-        )
-
+        return error_response("pin is required", code="INVALID_ARGUMENT", http_status=400)
     if value is None:
-        return error_response(
-            "value is required",
-            code="INVALID_ARGUMENT",
-            http_status=400,
-        )
-
+        return error_response("value is required", code="INVALID_ARGUMENT", http_status=400)
     if not _validate_pin(pin):
-        return error_response(
-            "invalid pin",
-            code="INVALID_ARGUMENT",
-            http_status=400,
-        )
-
+        return error_response("invalid pin", code="INVALID_ARGUMENT", http_status=400)
     if not _validate_control_value(value):
-        return error_response(
-            "invalid control value",
-            code="INVALID_ARGUMENT",
-            http_status=400,
-        )
+        return error_response("invalid control value", code="INVALID_ARGUMENT", http_status=400)
 
     whitelist = _pin_whitelist()
     if whitelist and pin not in whitelist:
-        return error_response(
-            "pin is not allowed",
-            code="FORBIDDEN",
-            http_status=403,
-        )
+        return error_response("pin is not allowed", code="FORBIDDEN", http_status=403)
 
     if not mqtt_manager.connected:
-        return error_response(
-            "MQTT broker not connected",
-            code="BROKER_DOWN",
-            http_status=503,
-        )
+        return error_response("MQTT broker not connected", code="BROKER_DOWN", http_status=503)
 
+    now = now_taipei_naive()
     command_id = DeviceCommand.new_command_id()
-    command = DeviceCommand()
-    command.command_id = command_id
-    command.device_mac = device.mac
-    command.command_type = "control"
-    command.pin = pin
-    command.value = str(value)
-    command.status = "queued"
-    command.requested_by = _request_actor()
+    command = DeviceCommand(
+        command_id=command_id,
+        device_mac=device.mac,
+        command_type="control",
+        pin=pin,
+        value=str(value),
+        status="queued",
+        requested_by=_request_actor(),
+        timeout_at=now + timedelta(seconds=20),
+    )
     db.session.add(command)
     db.session.commit()
 
-    ok = mqtt_manager.send_control_command(device.mac, pin, value)
+    ok = mqtt_manager.send_control_command(device.mac, pin, value, command_id=command_id)
     if not ok:
         command.status = "failed"
         command.error_message = "failed to publish command"
         db.session.commit()
-        return error_response(
-            "failed to publish command",
-            code="PUBLISH_FAILED",
-            http_status=500,
-        )
+        return error_response("failed to publish command", code="PUBLISH_FAILED", http_status=500)
 
     command.status = "sent"
-    command.sent_at = datetime.now(TAIPEI_TZ)
-    command.timeout_at = datetime.now(TAIPEI_TZ) + timedelta(seconds=20)
+    command.sent_at = now_taipei_naive()
     db.session.commit()
 
     return jsonify(
@@ -508,37 +619,32 @@ def control_device(device_mac):
 
 @dashboard_bp.route("/device/<device_mac>/reboot", methods=["POST"])
 @rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
-@require_write_token()
+@require_write_token("operator")
 def reboot_device(device_mac):
-    """透過 MQTT 發送設備重啟指令"""
+    """透過 MQTT 發送設備重啟指令（Operator 以上）"""
     device = Device.query.filter_by(mac=device_mac).first_or_404()
 
     if not mqtt_manager.connected:
-        return error_response(
-            "MQTT broker not connected",
-            code="BROKER_DOWN",
-            http_status=503,
-        )
+        return error_response("MQTT broker not connected", code="BROKER_DOWN", http_status=503)
 
     whitelist = _pin_whitelist()
     if whitelist and "system" not in whitelist:
-        return error_response(
-            "system control is not allowed",
-            code="FORBIDDEN",
-            http_status=403,
-        )
+        return error_response("system control is not allowed", code="FORBIDDEN", http_status=403)
 
     topic = f"devices/{device.mac}/control/system"
     command_id = DeviceCommand.new_command_id()
+    now = now_taipei_naive()
 
-    command = DeviceCommand()
-    command.command_id = command_id
-    command.device_mac = device.mac
-    command.command_type = "reboot"
-    command.pin = "system"
-    command.value = "reboot"
-    command.status = "queued"
-    command.requested_by = _request_actor()
+    command = DeviceCommand(
+        command_id=command_id,
+        device_mac=device.mac,
+        command_type="reboot",
+        pin="system",
+        value="reboot",
+        status="queued",
+        requested_by=_request_actor(),
+        timeout_at=now + timedelta(seconds=20),
+    )
     db.session.add(command)
     db.session.commit()
 
@@ -546,7 +652,7 @@ def reboot_device(device_mac):
         {
             "action": "reboot",
             "command_id": command_id,
-            "requested_at": datetime.now(TAIPEI_TZ).isoformat(),
+            "requested_at": format_taipei_iso(now),
         }
     )
 
@@ -555,15 +661,10 @@ def reboot_device(device_mac):
         command.status = "failed"
         command.error_message = "failed to publish reboot"
         db.session.commit()
-        return error_response(
-            "failed to publish reboot",
-            code="PUBLISH_FAILED",
-            http_status=500,
-        )
+        return error_response("failed to publish reboot", code="PUBLISH_FAILED", http_status=500)
 
     command.status = "sent"
-    command.sent_at = datetime.now(TAIPEI_TZ)
-    command.timeout_at = datetime.now(TAIPEI_TZ) + timedelta(seconds=20)
+    command.sent_at = now_taipei_naive()
     db.session.commit()
 
     return jsonify(
@@ -577,82 +678,112 @@ def reboot_device(device_mac):
 
 
 @dashboard_bp.route("/device/<device_mac>/commands", methods=["GET"])
+@require_role("viewer")
 def list_device_commands(device_mac):
-    """列出設備命令 lifecycle"""
-    limit = min(100, int(request.args.get("limit", 20)))
+    """列出設備命令 lifecycle（唯讀，不在 GET 內執行 DB 寫入）"""
+    limit = _parse_bounded_int(request.args.get("limit"), 20, 1, 100)
+    if limit is None:
+        return error_response("limit must be an integer", code="INVALID_ARGUMENT", http_status=400)
+
     status_filter = (request.args.get("status") or "").strip()
     type_filter = (request.args.get("type") or "").strip()
 
     query = DeviceCommand.query.filter_by(device_mac=device_mac)
-
     if status_filter:
         query = query.filter(DeviceCommand.status == status_filter)
-
     if type_filter:
         query = query.filter(DeviceCommand.command_type == type_filter)
 
     rows = query.order_by(DeviceCommand.created_at.desc()).limit(limit).all()
 
-    # 逾時命令標記
-    now = datetime.now(TAIPEI_TZ)
-    changed = 0
+    now = now_taipei_naive()
+    items = []
     for row in rows:
-        if row.status in ["queued", "sent"] and row.timeout_at and row.timeout_at < now:
-            row.status = "timeout"
-            changed += 1
-    if changed:
-        db.session.commit()
+        item = row.to_dict()
+        if (
+            row.status in ("queued", "sent")
+            and row.timeout_at
+            and ensure_taipei_naive(row.timeout_at) < now
+        ):
+            item["status"] = "timeout"
+        items.append(item)
 
-    return jsonify([r.to_dict() for r in rows])
+    return jsonify(items)
 
 
 @dashboard_bp.route("/live")
+@require_role("viewer")
 def live_dashboard():
     """即時全螢幕儀表板"""
-    devices = Device.query.all()
+    devices = Device.query.order_by(Device.last_seen.desc()).all()
     return render_template("live_dashboard.html", devices=devices)
 
 
 # ==================== WebSocket Events ====================
 
 
+def _is_ws_authenticated():
+    if _is_auth_disabled():
+        return True
+    user = get_current_user()
+    if user and user.has_role("viewer"):
+        return True
+    if _match_any_configured_token(("WRITE_API_TOKEN", "BLYNK_ADMIN_TOKEN")):
+        return True
+    return False
+
+
 @socketio.on("connect")
 def handle_connect():
-    """客戶端連接"""
-    print("[WebSocket] Client connected")
+    """客戶端連接（強制驗證登入 Session 或管理 Token）"""
+    if not _is_ws_authenticated():
+        logger.warning("[WebSocket] Rejected unauthenticated connection from %s", request.remote_addr)
+        return False
+    logger.debug("[WebSocket] Client connected")
     emit("status", {"status": "connected"})
 
 
 @socketio.on("disconnect")
 def handle_disconnect():
-    """客戶端斷開"""
-    print("[WebSocket] Client disconnected")
+    logger.debug("[WebSocket] Client disconnected")
+
+
+@socketio.on("subscribe_live")
+def handle_subscribe_live():
+    """訂閱全域監控牆（live_dashboard / dashboard 使用）"""
+    if not _is_ws_authenticated():
+        return
+    join_room("live_all")
+    emit("subscribed", {"room": "live_all"})
 
 
 @socketio.on("subscribe_device")
 def handle_subscribe_device(data):
-    """訂閱設備數據更新"""
-    device_mac = data.get("device_mac")
-    print(f"[WebSocket] Client subscribed to device: {device_mac}")
+    """訂閱單一設備房間，避免無差別全域廣播"""
+    if not _is_ws_authenticated():
+        return
+    device_mac = (data or {}).get("device_mac")
+    if not device_mac:
+        return
+    join_room(f"device:{device_mac}")
+    logger.debug("[WebSocket] Client joined room device:%s", device_mac)
     emit("subscribed", {"device_mac": device_mac})
 
 
 @socketio.on("request_data")
 def handle_request_data(data):
-    """請求即時數據"""
-    device_mac = data.get("device_mac")
-    pin = data.get("pin")
-
+    if not _is_ws_authenticated():
+        return
+    device_mac = (data or {}).get("device_mac")
+    pin = (data or {}).get("pin")
     if not device_mac or not pin:
         return
 
-    # 獲取最新數據點
     latest = (
         DataPoint.query.filter_by(device_mac=device_mac, pin=pin)
         .order_by(DataPoint.timestamp.desc())
         .first()
     )
-
     if latest:
         emit(
             "data_update",
@@ -660,33 +791,29 @@ def handle_request_data(data):
                 "device_mac": device_mac,
                 "pin": pin,
                 "value": latest.value,
-                "timestamp": latest.timestamp.isoformat(),
+                "timestamp": format_taipei_iso(latest.timestamp),
             },
         )
 
 
 def broadcast_data_update(device_mac, pin, value):
-    """廣播數據更新到所有連接的客戶端"""
-    socketio.emit(
-        "data_update",
-        {
-            "device_mac": device_mac,
-            "pin": pin,
-            "value": value,
-            "timestamp": datetime.now(TAIPEI_TZ).isoformat(),
-        },
-        namespace="/",
-    )
+    """精準推播至訂閱該設備與即時監控牆的房間"""
+    payload = {
+        "device_mac": device_mac,
+        "pin": pin,
+        "value": value,
+        "timestamp": format_taipei_iso(now_taipei_naive()),
+    }
+    socketio.emit("data_update", payload, room=f"device:{device_mac}", namespace="/")
+    socketio.emit("data_update", payload, room="live_all", namespace="/")
 
 
 def broadcast_device_status(device_mac, status):
-    """廣播設備狀態更新"""
-    socketio.emit(
-        "device_status",
-        {
-            "device_mac": device_mac,
-            "status": status,
-            "timestamp": datetime.now(TAIPEI_TZ).isoformat(),
-        },
-        namespace="/",
-    )
+    """精準推播設備狀態更新"""
+    payload = {
+        "device_mac": device_mac,
+        "status": status,
+        "timestamp": format_taipei_iso(now_taipei_naive()),
+    }
+    socketio.emit("device_status", payload, room=f"device:{device_mac}", namespace="/")
+    socketio.emit("device_status", payload, room="live_all", namespace="/")

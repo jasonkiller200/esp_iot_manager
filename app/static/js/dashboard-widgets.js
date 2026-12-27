@@ -10,6 +10,11 @@
         return Math.max(min, Math.min(max, value));
     }
 
+    function safeColor(color) {
+        if (window.safeHexColor) return window.safeHexColor(color, "#1f6feb");
+        return /^#[0-9a-fA-F]{6}$/.test(String(color || "")) ? color : "#1f6feb";
+    }
+
     function normalize(value, min, max) {
         if (!Number.isFinite(value)) return 0;
         if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) return clamp(value, 0, 100);
@@ -33,20 +38,21 @@
     function chartFactory(type, areaFill) {
         return function (context) {
             const container = context.container;
-            container.innerHTML = "";
+            container.textContent = "";
             const canvas = document.createElement("canvas");
             container.appendChild(canvas);
 
+            const color = safeColor(context.color);
             const chart = new Chart(canvas, {
                 type,
                 data: {
                     labels: [],
                     datasets: [
                         {
-                            label: context.label,
+                            label: String(context.label || ""),
                             data: [],
-                            borderColor: context.color,
-                            backgroundColor: type === "bar" ? context.color + "66" : context.color + "22",
+                            borderColor: color,
+                            backgroundColor: type === "bar" ? color + "66" : color + "22",
                             fill: areaFill,
                             tension: type === "bar" ? 0 : 0.3,
                             borderWidth: 2,
@@ -74,7 +80,7 @@
                     chart.data.labels.push(nowLabel);
                     chart.data.datasets[0].data.push(num);
 
-                    if (chart.data.labels.length > 120) {
+                    if (chart.data.labels.length > 500) {
                         chart.data.labels.shift();
                         chart.data.datasets[0].data.shift();
                     }
@@ -90,7 +96,7 @@
 
     function gaugeFactory(context) {
         const container = context.container;
-        container.innerHTML = "";
+        container.textContent = "";
 
         const wrap = document.createElement("div");
         wrap.className = "widget-gauge-wrap";
@@ -98,12 +104,18 @@
         const canvas = document.createElement("canvas");
         const center = document.createElement("div");
         center.className = "widget-gauge-center";
-        center.innerHTML = "--";
+        const valueSpan = document.createElement("span");
+        valueSpan.textContent = "--";
+        const unitSmall = document.createElement("small");
+        unitSmall.textContent = String(context.unit || "");
+        center.appendChild(valueSpan);
+        center.appendChild(unitSmall);
 
         wrap.appendChild(canvas);
         wrap.appendChild(center);
         container.appendChild(wrap);
 
+        const color = safeColor(context.color);
         const chart = new Chart(canvas, {
             type: "doughnut",
             data: {
@@ -111,7 +123,7 @@
                 datasets: [
                     {
                         data: [0, 100],
-                        backgroundColor: [context.color, "#dfe5ef"],
+                        backgroundColor: [color, "#dfe5ef"],
                         borderWidth: 0,
                         circumference: 180,
                         rotation: 270,
@@ -131,7 +143,7 @@
             const percent = normalize(num, context.minValue, context.maxValue);
             chart.data.datasets[0].data = [percent, 100 - percent];
             chart.update("none");
-            center.innerHTML = `${num.toFixed(2)}<small>${context.unit || ""}</small>`;
+            valueSpan.textContent = num.toFixed(2);
         }
 
         return {
@@ -150,18 +162,34 @@
 
     function progressFactory(context) {
         const container = context.container;
-        container.innerHTML = `
-            <div class="widget-progress-wrap">
-                <div class="widget-progress-label">${context.label}</div>
-                <div class="progress" style="height: 18px;">
-                    <div class="progress-bar" role="progressbar" style="width: 0%; background: ${context.color};"></div>
-                </div>
-                <div class="widget-progress-value">--</div>
-            </div>
-        `;
+        container.textContent = "";
 
-        const bar = container.querySelector(".progress-bar");
-        const text = container.querySelector(".widget-progress-value");
+        const wrap = document.createElement("div");
+        wrap.className = "widget-progress-wrap";
+
+        const labelEl = document.createElement("div");
+        labelEl.className = "widget-progress-label";
+        labelEl.textContent = String(context.label || "");
+
+        const progressEl = document.createElement("div");
+        progressEl.className = "progress";
+        progressEl.style.height = "18px";
+
+        const bar = document.createElement("div");
+        bar.className = "progress-bar";
+        bar.setAttribute("role", "progressbar");
+        bar.style.width = "0%";
+        bar.style.background = safeColor(context.color);
+        progressEl.appendChild(bar);
+
+        const text = document.createElement("div");
+        text.className = "widget-progress-value";
+        text.textContent = "--";
+
+        wrap.appendChild(labelEl);
+        wrap.appendChild(progressEl);
+        wrap.appendChild(text);
+        container.appendChild(wrap);
 
         function update(value) {
             const num = toNumber(value);
@@ -180,7 +208,7 @@
                 update(value);
             },
             destroy() {
-                container.innerHTML = "";
+                container.textContent = "";
             },
         };
     }

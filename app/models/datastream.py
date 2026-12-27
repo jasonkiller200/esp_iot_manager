@@ -1,18 +1,16 @@
 from app import db
-from datetime import datetime, timezone, timedelta
-
-TAIPEI_TZ = timezone(timedelta(hours=8))
-
-
-def get_taipei_time():
-    return datetime.now(TAIPEI_TZ)
+from app.time_utils import now_taipei_naive
 
 
 class DataStream(db.Model):
     """Virtual Pin 數據流定義 (類似 Blynk Datastream)"""
 
     id = db.Column(db.Integer, primary_key=True)
-    device_mac = db.Column(db.String(20), db.ForeignKey("device.mac"), nullable=False)
+    device_mac = db.Column(
+        db.String(20),
+        db.ForeignKey("device.mac", ondelete="CASCADE"),
+        nullable=False,
+    )
     pin = db.Column(db.String(10), nullable=False)  # 如 "V0", "V1", "V2"
     name = db.Column(db.String(50))  # 如 "Temperature", "Humidity"
     data_type = db.Column(db.String(20), default="double")  # double, integer, string
@@ -31,10 +29,14 @@ class DataPoint(db.Model):
     """時間序列數據點 (類似 Blynk 數據存儲)"""
 
     id = db.Column(db.Integer, primary_key=True)
-    device_mac = db.Column(db.String(20), db.ForeignKey("device.mac"), nullable=False)
+    device_mac = db.Column(
+        db.String(20),
+        db.ForeignKey("device.mac", ondelete="CASCADE"),
+        nullable=False,
+    )
     pin = db.Column(db.String(10), nullable=False)
     value = db.Column(db.String(100))  # 存為字串以支援多種類型
-    timestamp = db.Column(db.DateTime, default=get_taipei_time, index=True)
+    timestamp = db.Column(db.DateTime, default=now_taipei_naive, index=True)
 
     __table_args__ = (
         db.Index("idx_datapoint_device_pin_ts", "device_mac", "pin", "timestamp"),
@@ -48,7 +50,11 @@ class HourlyAggregate(db.Model):
     """小時級聚合數據（長期保存層）"""
 
     id = db.Column(db.Integer, primary_key=True)
-    device_mac = db.Column(db.String(20), db.ForeignKey("device.mac"), nullable=False)
+    device_mac = db.Column(
+        db.String(20),
+        db.ForeignKey("device.mac", ondelete="CASCADE"),
+        nullable=False,
+    )
     pin = db.Column(db.String(10), nullable=False)
     hour_bucket = db.Column(db.DateTime, nullable=False, index=True)
 
@@ -62,7 +68,6 @@ class HourlyAggregate(db.Model):
         db.UniqueConstraint(
             "device_mac", "pin", "hour_bucket", name="_device_pin_hour_uc"
         ),
-        db.Index("idx_hourly_device_pin_bucket", "device_mac", "pin", "hour_bucket"),
     )
 
     def __repr__(self):

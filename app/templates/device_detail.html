@@ -3,7 +3,7 @@
 {% block title %}設備監控 - {{ device.mac }}{% endblock %}
 
 {% block extra_head %}
-<script src="https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js"></script>
+<script src="{{ url_for('static', filename='vendor/chart.js/chart.min.js') }}"></script>
 <style>
     .controls-grid {
         display: grid;
@@ -275,9 +275,18 @@
                     <option value="gauge">指針儀表</option>
                     <option value="progress">進度條</option>
                 </select>
-                <button class="btn btn-sm btn-outline-secondary" onclick="openEditDsModal({{ ds.id }}, '{{ ds.pin }}', '{{ ds.name }}', '{{ ds.unit or '' }}', '{{ ds.color or '#1f6feb' }}', {{ ds.min_value }}, {{ ds.max_value }})">
+                {% if not current_user or current_user.has_role('operator') %}
+                <button class="btn btn-sm btn-outline-secondary btn-edit-ds"
+                        data-id="{{ ds.id }}"
+                        data-pin="{{ ds.pin }}"
+                        data-name="{{ ds.name or '' }}"
+                        data-unit="{{ ds.unit or '' }}"
+                        data-color="{{ ds.color or '#1f6feb' }}"
+                        data-min="{{ ds.min_value }}"
+                        data-max="{{ ds.max_value }}">
                     <i class="bi bi-gear"></i> 編輯資料流
                 </button>
+                {% endif %}
             </div>
         </div>
         <div class="app-card-body">
@@ -335,8 +344,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
-{% include "_write_token_helper.html" %}
+<script src="{{ url_for('static', filename='vendor/socket.io/socket.io.min.js') }}"></script>
 <script>
 const deviceMac = '{{ device.mac }}';
 const datastreams = {{ datastreams_json | tojson }};
@@ -578,7 +586,7 @@ function renderCommandStatus(status) {
     if (status === 'failed') return '<span class="badge bg-danger">FAILED</span>';
     if (status === 'timeout') return '<span class="badge bg-warning text-dark">TIMEOUT</span>';
     if (status === 'sent') return '<span class="badge bg-primary">SENT</span>';
-    return `<span class="badge bg-secondary">${status || 'queued'}</span>`;
+    return `<span class="badge bg-secondary">${escapeHtml(status || 'queued')}</span>`;
 }
 
 function refreshCommands() {
@@ -597,15 +605,17 @@ function refreshCommands() {
             }
 
             tbody.innerHTML = rows.map(r => {
-                const time = r.created_at ? new Date(r.created_at).toLocaleString('zh-TW') : '--';
-                const cmd = r.command_type === 'reboot' ? 'system/reboot' : `${r.pin || ''}`;
-                const resp = r.ack_message || r.error_message || '--';
+                const time = r.created_at ? escapeHtml(new Date(r.created_at).toLocaleString('zh-TW')) : '--';
+                const cmd = escapeHtml(r.command_type === 'reboot' ? 'system/reboot' : `${r.pin || ''}`);
+                const resp = escapeHtml(r.ack_message || r.error_message || '--');
+                const actor = escapeHtml(r.requested_by || '--');
+                const val = escapeHtml(r.value || '--');
                 return `
                     <tr>
                         <td>${time}</td>
-                        <td>${r.requested_by || '--'}</td>
+                        <td>${actor}</td>
                         <td><code>${cmd}</code></td>
-                        <td>${r.value || '--'}</td>
+                        <td>${val}</td>
                         <td>${renderCommandStatus(r.status)}</td>
                         <td>${resp}</td>
                     </tr>
@@ -670,11 +680,25 @@ document.querySelectorAll('.ds-widget-type').forEach((sel) => {
     });
 });
 
+document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-edit-ds');
+    if (!btn) return;
+    openEditDsModal(
+        btn.dataset.id,
+        btn.dataset.pin,
+        btn.dataset.name,
+        btn.dataset.unit,
+        btn.dataset.color,
+        btn.dataset.min,
+        btn.dataset.max
+    );
+});
+
 applyViewConfig(DashboardPrefs.load(PREF_KEY, { defaultWidgetStyle: 'line', sourceType: 'auto', timeRange: 24, perPinWidget: {} }));
 reloadAllCharts();
 refreshAllData();
 refreshCommands();
-setInterval(refreshAllData, 10000);
-setInterval(refreshCommands, 5000);
+setInterval(() => { if (!document.hidden) refreshAllData(); }, 10000);
+setInterval(() => { if (!document.hidden) refreshCommands(); }, 5000);
 </script>
 {% endblock %}

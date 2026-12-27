@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ESP IoT Manager daily backup at 03:00 (Asia/Taipei)
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=esp-iot-backup.service
+
+[Install]
+WantedBy=timers.target

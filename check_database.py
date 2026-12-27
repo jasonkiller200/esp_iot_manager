@@ -3,7 +3,7 @@ from app import create_app, db
 from app.models.datastream import DataPoint, DataStream
 from app.models.device import Device
 
-app = create_app()
+app = create_app(start_mqtt=False)
 
 with app.app_context():
     print("=" * 50)

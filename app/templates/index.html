@@ -4,17 +4,6 @@
 
 {% block body %}
 <div class="container app-page">
-    <div class="alert alert-info mb-3" role="alert">
-        <div class="d-flex flex-column flex-md-row gap-2 align-items-md-center">
-            <strong>管理寫入 Token</strong>
-            <input id="writeTokenInput" type="password" class="form-control form-control-sm" style="max-width: 360px;" placeholder="請輸入 WRITE_API_TOKEN">
-            <input id="actorInput" type="text" class="form-control form-control-sm" style="max-width: 220px;" placeholder="操作者名稱（審計）">
-            <button class="btn btn-sm btn-primary" type="button" onclick="saveWriteToken()">儲存</button>
-            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="clearWriteToken()">清除</button>
-        </div>
-        <div class="small mt-1">此 token 只保存在當前瀏覽器 localStorage。</div>
-    </div>
-
     <div class="app-header">
         <div>
             <h1 class="app-title">ESP-IoT 管理控制台</h1>
@@ -36,11 +25,12 @@
       {% endif %}
     {% endwith %}
 
+    {% if not current_user or current_user.has_role('admin') %}
     <div class="app-card mb-3">
         <div class="app-card-header"><strong>上傳新韌體 (.bin)</strong></div>
         <div class="app-card-body">
             <form action="/upload" method="post" enctype="multipart/form-data" class="row g-2">
-                <input type="hidden" name="write_token" id="uploadWriteToken">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="col-lg-3 col-md-6">
                     <input type="file" name="file" class="form-control" accept=".bin" required>
                 </div>
@@ -51,6 +41,8 @@
                     <select name="chip_type" class="form-select">
                         <option value="ESP8266" selected>ESP8266</option>
                         <option value="ESP32">ESP32</option>
+                        <option value="ESP32-S3">ESP32-S3</option>
+                        <option value="ESP32-C3">ESP32-C3</option>
                     </select>
                 </div>
                 <div class="col-lg-3 col-md-6">
@@ -62,6 +54,7 @@
             </form>
         </div>
     </div>
+    {% endif %}
 
     <div class="row g-3">
         <div class="col-lg-8">
@@ -77,7 +70,7 @@
                                     <th>版本</th>
                                     <th>晶片</th>
                                     <th>狀態</th>
-                                    <th>最後更新</th>
+                                    <th>最後更新（台灣時間）</th>
                                     <th>操作</th>
                                 </tr>
                             </thead>
@@ -86,9 +79,9 @@
                                     {% for dev in devices %}
                                     <tr>
                                         <td><code>{{ dev.mac }}</code></td>
-                                        <td>{{ dev.ip }}</td>
-                                        <td>{{ dev.version }}</td>
-                                        <td>{{ dev.chip_type }}</td>
+                                        <td>{{ dev.ip or '-' }}</td>
+                                        <td>{{ dev.version or '-' }}</td>
+                                        <td>{{ dev.chip_type or '-' }}</td>
                                         <td>
                                             {% if dev.pending_update %}
                                             <span class="badge bg-warning text-dark">待更新</span>
@@ -96,8 +89,9 @@
                                             <span class="badge bg-success">正常</span>
                                             {% endif %}
                                         </td>
-                                        <td>{{ dev.last_seen.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                                        <td>{{ dev.last_seen.strftime('%Y-%m-%d %H:%M:%S') if dev.last_seen else '-' }}</td>
                                         <td>
+                                            {% if not current_user or current_user.has_role('admin') %}
                                             <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#updateModal{{ dev.id }}">
                                                 推送更新
                                             </button>
@@ -106,19 +100,21 @@
                                                 <div class="modal-dialog">
                                                     <div class="modal-content">
                                                         <div class="modal-header">
-                                                            <h5 class="modal-title">推送更新 - {{ dev.ip }}</h5>
+                                                            <h5 class="modal-title">推送更新 - {{ dev.mac }}</h5>
                                                             <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                                                         </div>
                                                         <form method="POST" action="/device/push_update/{{ dev.id }}">
-                                                            <input type="hidden" name="write_token" class="write-token-field">
+                                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                                             <div class="modal-body">
-                                                                <p class="mb-1">目前版本: {{ dev.version }}</p>
-                                                                <p>晶片類型: {{ dev.chip_type }}</p>
+                                                                <p class="mb-1">目前版本: {{ dev.version or 'N/A' }}</p>
+                                                                <p>晶片類型: <strong>{{ dev.chip_type or 'UNKNOWN' }}</strong>（僅顯示相容韌體）</p>
                                                                 <label class="form-label">選擇要推送的版本</label>
-                                                                <select name="version" class="form-select">
+                                                                <select name="version" class="form-select" required>
                                                                     <option value="">-- 選擇版本 --</option>
                                                                     {% for fw in firmwares %}
-                                                                    <option value="{{ fw.version }}">v{{ fw.version }} ({{ fw.chip_type }}) - {{ fw.filename }}</option>
+                                                                        {% if fw.chip_type == (dev.chip_type or '').upper() %}
+                                                                        <option value="{{ fw.version }}">v{{ fw.version }} ({{ fw.chip_type }}) - {{ fw.filename }}</option>
+                                                                        {% endif %}
                                                                     {% endfor %}
                                                                 </select>
                                                             </div>
@@ -130,6 +126,9 @@
                                                     </div>
                                                 </div>
                                             </div>
+                                            {% else %}
+                                            <span class="text-muted small">僅管理員</span>
+                                            {% endif %}
                                         </td>
                                     </tr>
                                     {% endfor %}
@@ -153,19 +152,22 @@
                                 {% if fw.is_active %}<span class="badge bg-success ms-1">最新</span>{% endif %}
                             </div>
                             <div class="small text-muted">{{ fw.chip_type }} - {{ fw.filename }}</div>
+                            {% if fw.sha256 %}<div class="small text-muted">SHA256: <code>{{ fw.sha256[:16] }}...</code></div>{% endif %}
                             {% if fw.description %}<div class="small mt-1">{{ fw.description }}</div>{% endif %}
                             <div class="mt-2 d-flex gap-2 flex-wrap">
                                 <a href="/ota/{{ fw.filename }}" class="btn btn-sm btn-outline-secondary">下載</a>
-                                {% if not fw.is_active %}
-                                <form method="POST" action="/firmware/set_latest/{{ fw.id }}">
-                                    <input type="hidden" name="write_token" class="write-token-field">
-                                    <button type="submit" class="btn btn-sm btn-outline-primary">設為最新</button>
-                                </form>
+                                {% if not current_user or current_user.has_role('admin') %}
+                                    {% if not fw.is_active %}
+                                    <form method="POST" action="/firmware/set_latest/{{ fw.id }}">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-primary">設為最新</button>
+                                    </form>
+                                    {% endif %}
+                                    <form method="POST" action="/firmware/delete/{{ fw.id }}" onsubmit="return confirm('確定要刪除嗎?');">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger">刪除</button>
+                                    </form>
                                 {% endif %}
-                                <form method="POST" action="/firmware/delete/{{ fw.id }}" onsubmit="return confirm('確定要刪除嗎?');">
-                                    <input type="hidden" name="write_token" class="write-token-field">
-                                    <button type="submit" class="btn btn-sm btn-outline-danger">刪除</button>
-                                </form>
                             </div>
                         </li>
                         {% endfor %}
@@ -175,60 +177,4 @@
         </div>
     </div>
 </div>
-{% endblock %}
-
-{% block scripts %}
-{% include "_write_token_helper.html" %}
-<script>
-function syncWriteTokenFields() {
-    const auth = window.AuthStore ? window.AuthStore.getAuth() : null;
-    const token = auth ? (auth.token || '') : (window.localStorage.getItem('esp_write_token') || '');
-    const uploadField = document.getElementById('uploadWriteToken');
-    if (uploadField) uploadField.value = token;
-    document.querySelectorAll('.write-token-field').forEach(el => {
-        el.value = token;
-    });
-}
-
-function saveWriteToken() {
-    const token = document.getElementById('writeTokenInput').value.trim();
-    const actor = document.getElementById('actorInput').value.trim();
-    if (!token) return;
-    if (window.AuthStore) {
-        window.AuthStore.setAuth(token, actor, 8);
-    } else {
-        window.localStorage.setItem('esp_write_token', token);
-        if (actor) {
-            window.localStorage.setItem('esp_actor', actor);
-        }
-    }
-    syncWriteTokenFields();
-    alert('WRITE_API_TOKEN 已儲存（8 小時後過期）');
-}
-
-function clearWriteToken() {
-    if (window.AuthStore) {
-        window.AuthStore.clearAuth();
-    } else {
-        window.localStorage.removeItem('esp_write_token');
-        window.localStorage.removeItem('esp_actor');
-    }
-    document.getElementById('writeTokenInput').value = '';
-    document.getElementById('actorInput').value = '';
-    syncWriteTokenFields();
-}
-
-const auth = window.AuthStore ? window.AuthStore.getAuth() : null;
-const current = auth ? (auth.token || '') : (window.localStorage.getItem('esp_write_token') || '');
-const actor = auth ? (auth.actor || '') : (window.localStorage.getItem('esp_actor') || '');
-if (current) document.getElementById('writeTokenInput').value = current;
-if (actor) document.getElementById('actorInput').value = actor;
-syncWriteTokenFields();
-
-document.querySelectorAll('form').forEach((form) => {
-    form.addEventListener('submit', () => {
-        syncWriteTokenFields();
-    });
-});
-</script>
 {% endblock %}

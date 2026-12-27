@@ -243,12 +243,23 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+<script src="{{ url_for('static', filename='vendor/socket.io/socket.io.min.js') }}"></script>
 <script>
 const socket = io();
 let rotateTimer = null;
 let currentPage = 0;
 let lastBeepAt = 0;
+let sharedAudioCtx = null;
+let sortTimer = null;
+const dsRanges = {};
+
+function scheduleSortAndFilter() {
+    if (sortTimer) return;
+    sortTimer = setTimeout(() => {
+        sortTimer = null;
+        sortAndFilterNodes();
+    }, 1000);
+}
 
 function updateClock() {
     document.getElementById('clock').textContent = new Date().toLocaleTimeString('zh-TW', { hour12: false });
@@ -261,14 +272,29 @@ function pushEvent(level, message) {
     const now = new Date();
     const item = document.createElement('div');
     item.className = 'event-item';
-    item.innerHTML = `<div><span class="badge bg-${level === 'danger' ? 'danger' : level === 'warning' ? 'warning text-dark' : 'secondary'}">${level.toUpperCase()}</span> ${message}</div><div class="event-time">${now.toLocaleString('zh-TW')}</div>`;
+
+    const top = document.createElement('div');
+    const badge = document.createElement('span');
+    const safeLevel = (level === 'danger' || level === 'warning') ? level : 'secondary';
+    badge.className = `badge bg-${safeLevel === 'warning' ? 'warning text-dark' : safeLevel} me-1`;
+    badge.textContent = safeLevel.toUpperCase();
+    top.appendChild(badge);
+    top.appendChild(document.createTextNode(String(message || '')));
+
+    const timeEl = document.createElement('div');
+    timeEl.className = 'event-time';
+    timeEl.textContent = now.toLocaleString('zh-TW');
+
+    item.appendChild(top);
+    item.appendChild(timeEl);
+
     if (list.firstElementChild && list.firstElementChild.classList && list.firstElementChild.classList.contains('text-muted')) {
-        list.innerHTML = '';
+        list.textContent = '';
     }
     list.prepend(item);
     while (list.children.length > 50) list.removeChild(list.lastChild);
 
-    if (level === 'danger') {
+    if (safeLevel === 'danger') {
         beepIfEnabled();
     }
 }
@@ -282,16 +308,21 @@ function beepIfEnabled() {
     lastBeepAt = now;
 
     try {
-        const ctx = new (window.AudioContext || window.webkitAudioContext)();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
+        if (!sharedAudioCtx) {
+            sharedAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (sharedAudioCtx.state === 'suspended') {
+            sharedAudioCtx.resume();
+        }
+        const osc = sharedAudioCtx.createOscillator();
+        const gain = sharedAudioCtx.createGain();
         osc.type = 'sine';
         osc.frequency.value = 880;
         gain.gain.value = 0.04;
         osc.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(sharedAudioCtx.destination);
         osc.start();
-        osc.stop(ctx.currentTime + 0.12);
+        osc.stop(sharedAudioCtx.currentTime + 0.12);
     } catch (e) {
         console.warn('beep failed', e);
     }
@@ -302,8 +333,21 @@ function calcSeverity(node) {
     const online = statusEl && statusEl.textContent.includes('線上');
     if (!online) return 'critical';
 
-    const values = Array.from(node.querySelectorAll('.ds-value')).map(el => Number(el.textContent));
-    const warning = values.some(v => Number.isFinite(v) && (v > 80 || v < 0));
+    const mac = node.dataset.mac;
+    const valueEls = Array.from(node.querySelectorAll('.ds-value'));
+    const warning = valueEls.some(el => {
+        const v = Number(el.textContent);
+        if (!Number.isFinite(v)) return false;
+        const pin = el.dataset.pin;
+        const range = dsRanges[`${mac}:${pin}`];
+        if (!range) return false;
+        const hasMin = Number.isFinite(range.min);
+        const hasMax = Number.isFinite(range.max);
+        if (hasMin && hasMax && range.min < range.max) {
+            return v < range.min || v > range.max;
+        }
+        return false;
+    });
     return warning ? 'warning' : 'normal';
 }
 
@@ -381,36 +425,55 @@ function setViewMode() {
 }
 
 function loadAllDatastreams() {
-    document.querySelectorAll('.device-node').forEach(node => {
-        const mac = node.dataset.mac;
-        fetch(`/dashboard/api/device/${mac}/datastreams`)
-            .then(res => res.json())
-            .then(datastreams => renderDatastreams(mac, datastreams));
-    });
+    ApiClient.json('/dashboard/api/devices/summary')
+        .then(devices => {
+            devices.forEach(dev => renderDatastreams(dev.mac, dev.datastreams || []));
+            sortAndFilterNodes();
+        })
+        .catch(err => console.error('loadAllDatastreams error', err));
 }
 
 function renderDatastreams(mac, datastreams) {
     const list = document.getElementById(`ds-list-${mac}`);
     if (!list) return;
+    list.textContent = '';
 
     if (!datastreams.length) {
-        list.innerHTML = '<div class="small text-muted">無可用數據流</div>';
+        const empty = document.createElement('div');
+        empty.className = 'small text-muted';
+        empty.textContent = '無可用數據流';
+        list.appendChild(empty);
         return;
     }
 
-    list.innerHTML = datastreams.map(ds => {
-        const val = ds.latest_value !== null ? ds.latest_value : '--';
-        const unit = ds.unit || '';
-        const color = ds.color || '#1f6feb';
-        return `
-            <div class="ds-item" id="ds-item-${mac}-${ds.pin}">
-                <div class="ds-label">${ds.name || ds.pin}</div>
-                <div><span class="ds-value" id="val-${mac}-${ds.pin}" style="color:${color}">${val}</span> ${unit}</div>
-            </div>
-        `;
-    }).join('');
+    datastreams.forEach(ds => {
+        dsRanges[`${mac}:${ds.pin}`] = { min: Number(ds.min), max: Number(ds.max) };
 
-    sortAndFilterNodes();
+        const item = document.createElement('div');
+        item.className = 'ds-item';
+        item.id = `ds-item-${mac}-${ds.pin}`;
+
+        const label = document.createElement('div');
+        label.className = 'ds-label';
+        label.textContent = ds.name || ds.pin;
+
+        const valWrap = document.createElement('div');
+        const valSpan = document.createElement('span');
+        valSpan.className = 'ds-value';
+        valSpan.id = `val-${mac}-${ds.pin}`;
+        valSpan.dataset.pin = ds.pin;
+        valSpan.style.color = window.safeHexColor ? window.safeHexColor(ds.color, '#1f6feb') : '#1f6feb';
+        valSpan.textContent = ds.latest_value !== null && ds.latest_value !== undefined ? ds.latest_value : '--';
+
+        valWrap.appendChild(valSpan);
+        if (ds.unit) {
+            valWrap.appendChild(document.createTextNode(' ' + ds.unit));
+        }
+
+        item.appendChild(label);
+        item.appendChild(valWrap);
+        list.appendChild(item);
+    });
 }
 
 function updateValueUI(mac, pin, value) {
@@ -430,12 +493,13 @@ function updateValueUI(mac, pin, value) {
         rowEl.classList.add('update-flash');
     }
 
-    sortAndFilterNodes();
+    scheduleSortAndFilter();
 }
 
 socket.on('connect', () => {
     document.getElementById('connectionStatus').textContent = 'WebSocket 已連接';
     pushEvent('secondary', 'WebSocket 已連接');
+    socket.emit('subscribe_live');
     loadAllDatastreams();
 });
 

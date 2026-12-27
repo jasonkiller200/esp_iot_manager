@@ -123,12 +123,16 @@
                                 <a href="/dashboard/device/{{ device.mac }}" class="btn btn-outline-primary" title="查看">
                                     <i class="bi bi-graph-up"></i>
                                 </a>
-                                <button class="btn btn-outline-secondary" onclick="openEditModal('{{ device.mac }}', '{{ device.name or '' }}')" title="編輯">
+                                {% if not current_user or current_user.has_role('operator') %}
+                                <button class="btn btn-outline-secondary btn-edit-device" data-mac="{{ device.mac }}" data-name="{{ device.name or '' }}" title="編輯">
                                     <i class="bi bi-pencil"></i>
                                 </button>
-                                <button class="btn btn-outline-danger" onclick="deleteDevice('{{ device.mac }}')" title="刪除">
+                                {% endif %}
+                                {% if not current_user or current_user.has_role('admin') %}
+                                <button class="btn btn-outline-danger btn-delete-device" data-mac="{{ device.mac }}" title="刪除">
                                     <i class="bi bi-trash"></i>
                                 </button>
+                                {% endif %}
                             </div>
                         </div>
                     </div>
@@ -162,8 +166,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
-{% include "_write_token_helper.html" %}
+<script src="{{ url_for('static', filename='vendor/socket.io/socket.io.min.js') }}"></script>
 <script>
 const PREF_KEY = 'main_filters_v1';
 const socket = io();
@@ -275,12 +278,16 @@ function applyFilters() {
     document.getElementById('offlineDevices').textContent = total - online;
 
     DashboardPrefs.save(PREF_KEY, filters);
-    setupRefresh(filters.refresh);
 }
 
+let lastRefreshSec = null;
 function setupRefresh(seconds) {
+    if (lastRefreshSec === seconds && refreshTimer) return;
+    lastRefreshSec = seconds;
     if (refreshTimer) clearInterval(refreshTimer);
-    refreshTimer = setInterval(refreshDevices, seconds * 1000);
+    refreshTimer = setInterval(() => {
+        if (!document.hidden) refreshDevices();
+    }, seconds * 1000);
 }
 
 function loadSavedFilters() {
@@ -334,18 +341,37 @@ function updateConnectionStatus(status) {
     }
 }
 
-socket.on('connect', () => updateConnectionStatus('connected'));
+socket.on('connect', () => {
+    updateConnectionStatus('connected');
+    socket.emit('subscribe_live');
+});
 socket.on('disconnect', () => updateConnectionStatus('disconnected'));
 socket.on('device_status', refreshDevices);
+
+document.getElementById('devicesList').addEventListener('click', (e) => {
+    const editBtn = e.target.closest('.btn-edit-device');
+    if (editBtn) {
+        openEditModal(editBtn.dataset.mac, editBtn.dataset.name || '');
+        return;
+    }
+    const delBtn = e.target.closest('.btn-delete-device');
+    if (delBtn) {
+        deleteDevice(delBtn.dataset.mac);
+    }
+});
 
 document.getElementById('statusFilter').addEventListener('change', applyFilters);
 document.getElementById('deviceFilter').addEventListener('change', applyFilters);
 document.getElementById('pinFilter').addEventListener('change', applyFilters);
-document.getElementById('refreshRate').addEventListener('change', applyFilters);
+document.getElementById('refreshRate').addEventListener('change', () => {
+    applyFilters();
+    setupRefresh(Number(document.getElementById('refreshRate').value || 30));
+});
 document.getElementById('saveFiltersBtn').addEventListener('click', applyFilters);
 document.getElementById('resetFiltersBtn').addEventListener('click', resetFilters);
 
 loadSavedFilters();
 applyFilters();
+setupRefresh(Number(document.getElementById('refreshRate').value || 30));
 </script>
 {% endblock %}

@@ -2,6 +2,7 @@ from app.models.device import Device
 from app.models.firmware import Firmware
 from app.models.datastream import DataStream, DataPoint, HourlyAggregate
 from app.models.command import DeviceCommand
+from app.models.user import User
 
 __all__ = [
     "Device",
@@ -10,4 +11,5 @@ __all__ = [
     "DataPoint",
     "HourlyAggregate",
     "DeviceCommand",
+    "User",
 ]

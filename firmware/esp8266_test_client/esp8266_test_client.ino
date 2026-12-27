@@ -11,12 +11,13 @@
  * 3. 自動檢查並執行 OTA 更新
  */
 
-// --- 請根據你的網路環境修改以下資訊 ---
-const char* ssid = "ASUS_A8_2G";         // 你的 WiFi 名稱
-const char* password = "iti422utt";      // 你的 WiFi 密碼
-const char* server_ip = "192.168.50.170"; // 你的電腦 IP
-const int server_port = 5000;             // Flask 預設 Port
-const char* current_version = "1.0.0";    // 當前設備版本
+// --- 請於本機填入內網設定或改由 secrets.h 引入，禁止提交真實密碼 ---
+const char* ssid = "YOUR_WIFI_SSID";
+const char* password = "YOUR_WIFI_PASSWORD";
+const char* server_ip = "YOUR_SERVER_IP";
+const int server_port = 5000;
+const char* api_ingest_token = "YOUR_INGEST_API_TOKEN";
+const char* current_version = "1.0.0";
 // -------------------------------------
 
 const char* chip_type = "ESP8266";

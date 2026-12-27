@@ -1,15 +1,30 @@
-from flask import Blueprint, request, jsonify, send_from_directory, current_app
+import logging
+from flask import Blueprint, request, jsonify, current_app
 from app import db
 from app.models.device import Device
 from app.models.firmware import Firmware
-from app.auth import require_ingest_token
+from app.auth import require_ingest_token, require_ota_access
 from app.rate_limit import rate_limit
 from app.response_utils import error_response
-from datetime import datetime, timezone, timedelta
+from app.time_utils import now_taipei_naive
+from app.routes.main import _safe_send_registered_firmware
 
-TAIPEI_TZ = timezone(timedelta(hours=8))
-
+logger = logging.getLogger(__name__)
 api_bp = Blueprint("api", __name__)
+
+
+def _serialize_firmware_payload(fw, update_available, force_update=False):
+    payload = {
+        "version": fw.version,
+        "filename": fw.filename,
+        "url": f"/api/ota/{fw.filename}",
+        "sha256": fw.sha256,
+        "file_size": fw.file_size,
+        "update_available": bool(update_available),
+    }
+    if force_update:
+        payload["force_update"] = True
+    return payload
 
 
 @api_bp.route("/health", methods=["GET"])
@@ -21,9 +36,22 @@ def health():
 def ready():
     try:
         db.session.execute(db.text("SELECT 1"))
-        return jsonify({"status": "ready"})
-    except Exception as e:
-        return jsonify({"status": "not_ready", "error": str(e)}), 500
+    except Exception:
+        logger.exception("Readiness check failed: database unreachable")
+        return jsonify({"status": "not_ready", "component": "database"}), 503
+
+    mqtt_enabled = bool(current_app.config.get("ENABLE_MQTT_WORKER", True))
+    mqtt_status = "external"
+    if mqtt_enabled and not current_app.config.get("TESTING", False):
+        from app.mqtt_manager import mqtt_manager
+
+        mqtt_status = (
+            "connected"
+            if (mqtt_manager.connected and mqtt_manager.is_flusher_alive())
+            else "degraded"
+        )
+
+    return jsonify({"status": "ready", "database": "ok", "mqtt": mqtt_status})
 
 
 @api_bp.route("/update_status", methods=["POST"])
@@ -31,8 +59,8 @@ def ready():
 @require_ingest_token()
 def update_status():
     data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if not mac:
+    mac = (data.get("mac") or "").strip()
+    if not mac or len(mac) > 20:
         return error_response(
             "mac is required",
             code="INVALID_ARGUMENT",
@@ -41,76 +69,64 @@ def update_status():
 
     device = Device.query.filter_by(mac=mac).first()
     if not device:
-        device = Device()
-        device.mac = mac
+        device = Device(mac=mac)
         db.session.add(device)
 
-    device.ip = data.get("ip")
-    device.version = data.get("version")
-    # 統一轉為大寫
-    device.chip_type = data.get("chip_type", "").upper()
-    device.last_seen = datetime.now(TAIPEI_TZ)
+    device.ip = (data.get("ip") or device.ip or "")[:20]
+    device.version = (data.get("version") or device.version or "")[:20]
+    chip_raw = data.get("chip_type")
+    if chip_raw:
+        device.chip_type = str(chip_raw).strip().upper()[:20]
+    device.last_seen = now_taipei_naive()
+
+    force_target_version = None
+    if device.pending_update:
+        force_target_version = device.target_version
+        device.pending_update = False
 
     db.session.commit()
 
     response = {"status": "ok"}
 
-    # 檢查是否有服務器強制推送的更新
-    if device.pending_update:
-        device.pending_update = False
-        db.session.commit()
-
+    if force_target_version:
         latest_fw = Firmware.query.filter_by(
-            chip_type=device.chip_type, version=device.target_version
+            chip_type=device.chip_type, version=force_target_version
         ).first()
-
         if latest_fw:
-            response["firmware"] = {
-                "version": latest_fw.version,
-                "filename": latest_fw.filename,
-                "url": f"/api/ota/{latest_fw.filename}",
-                "update_available": True,
-                "force_update": True,
-            }
+            response["firmware"] = _serialize_firmware_payload(
+                latest_fw, update_available=True, force_update=True
+            )
         return jsonify(response)
 
-    # 一般版本檢查
     latest_fw = Firmware.query.filter_by(
         chip_type=device.chip_type, is_active=True
     ).first()
-
     if latest_fw:
-        response["firmware"] = {
-            "version": latest_fw.version,
-            "filename": latest_fw.filename,
-            "url": f"/api/ota/{latest_fw.filename}",
-            "update_available": latest_fw.version != device.version,
-        }
+        response["firmware"] = _serialize_firmware_payload(
+            latest_fw, update_available=(latest_fw.version != device.version)
+        )
 
     return jsonify(response)
 
 
 @api_bp.route("/ota/<filename>")
+@require_ota_access()
 def download_ota(filename):
-    return send_from_directory(current_app.config["UPLOAD_FOLDER"], filename)
+    return _safe_send_registered_firmware(filename)
 
 
 @api_bp.route("/firmware/check", methods=["GET"])
+@require_ota_access()
 def check_firmware():
-    chip_type = request.args.get("chip_type", "ESP8266").upper()
-    current_version = request.args.get("version", "0.0.0")
+    chip_type = (request.args.get("chip_type") or "ESP8266").strip().upper()
+    current_version = (request.args.get("version") or "0.0.0").strip()
 
     latest_fw = Firmware.query.filter_by(chip_type=chip_type, is_active=True).first()
-
     if not latest_fw:
         return jsonify({"update_available": False})
 
-    return jsonify(
-        {
-            "update_available": latest_fw.version != current_version,
-            "version": latest_fw.version,
-            "filename": latest_fw.filename,
-            "description": latest_fw.description,
-            "url": f"/api/ota/{latest_fw.filename}",
-        }
+    payload = _serialize_firmware_payload(
+        latest_fw, update_available=(latest_fw.version != current_version)
     )
+    payload["description"] = latest_fw.description
+    return jsonify(payload)
