@@ -9,9 +9,10 @@ mkdir -p \
   "${VENDOR_DIR}/bootstrap" \
   "${VENDOR_DIR}/bootstrap-icons/fonts" \
   "${VENDOR_DIR}/chart.js" \
-  "${VENDOR_DIR}/socket.io"
+  "${VENDOR_DIR}/socket.io" \
+  "${VENDOR_DIR}/gridstack"
 
-echo "[1/4] Downloading Bootstrap 5.1.3..."
+echo "[1/5] Downloading Bootstrap 5.1.3..."
 curl -fsSL "https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" \
   -o "${VENDOR_DIR}/bootstrap/bootstrap.min.css"
 curl -fsSL "https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js" \
@@ -29,8 +30,16 @@ echo "[3/4] Downloading Chart.js 3.9.1..."
 curl -fsSL "https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.min.js" \
   -o "${VENDOR_DIR}/chart.js/chart.min.js"
 
-echo "[4/4] Downloading Socket.IO Client 4.5.4..."
+echo "[4/5] Downloading Socket.IO Client 4.5.4..."
 curl -fsSL "https://cdn.socket.io/4.5.4/socket.io.min.js" \
   -o "${VENDOR_DIR}/socket.io/socket.io.min.js"
+
+echo "[5/5] Downloading GridStack 10.3.1..."
+curl -fsSL "https://cdn.jsdelivr.net/npm/gridstack@10.3.1/dist/gridstack-all.js" \
+  -o "${VENDOR_DIR}/gridstack/gridstack-all.js"
+curl -fsSL "https://cdn.jsdelivr.net/npm/gridstack@10.3.1/dist/gridstack.min.css" \
+  -o "${VENDOR_DIR}/gridstack/gridstack.min.css"
+curl -fsSL "https://cdn.jsdelivr.net/npm/gridstack@10.3.1/dist/gridstack-extra.min.css" \
+  -o "${VENDOR_DIR}/gridstack/gridstack-extra.min.css"
 
 echo "Done! All frontend vendor assets saved under ${VENDOR_DIR}"

@@ -4,47 +4,116 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>{% block title %}ESP IoT Dashboard{% endblock %}</title>
+    <title>{% block title %}ESP IoT Console{% endblock %}</title>
     <link href="{{ url_for('static', filename='vendor/bootstrap/bootstrap.min.css') }}" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard-theme.css') }}">
     {% block extra_head %}{% endblock %}
 </head>
 <body class="app-shell">
-    {% if current_user %}
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark py-2">
-        <div class="container">
-            <a class="navbar-brand fw-semibold" href="{{ url_for('dashboard.index') }}">
-                <i class="bi bi-cpu-fill me-1"></i>ESP IoT Manager
+{% if current_user %}
+<div class="blynk-layout" id="blynkLayout">
+    <aside class="blynk-sidebar" id="blynkSidebar" aria-label="主導覽列">
+        <div class="blynk-brand">
+            <a class="blynk-brand-link" href="{{ url_for('dashboard.index') }}">
+                <span class="blynk-brand-logo"><i class="bi bi-cpu-fill"></i></span>
+                <span class="blynk-brand-text">ESP IoT Console</span>
             </a>
-            <div class="d-flex align-items-center gap-2 ms-auto">
-                <a href="{{ url_for('dashboard.index') }}" class="btn btn-sm btn-outline-light">儀表板</a>
-                <a href="{{ url_for('dashboard.live_dashboard') }}" class="btn btn-sm btn-outline-light">即時牆</a>
-                <a href="{{ url_for('main.index') }}" class="btn btn-sm btn-outline-light">韌體管理</a>
-                {% if current_user.has_role('admin') %}
-                <a href="{{ url_for('auth.admin_users') }}" class="btn btn-sm btn-outline-warning">
-                    <i class="bi bi-people"></i> 帳號管理
-                </a>
-                {% endif %}
-                <span class="badge bg-secondary text-uppercase">{{ current_user.username }} ({{ current_user.role }})</span>
-                <a href="{{ url_for('auth.change_password') }}" class="btn btn-sm btn-outline-light" title="修改密碼">
+            <button type="button" class="blynk-sidebar-toggle d-none d-lg-inline-flex" id="sidebarCollapseBtn" aria-label="收合側邊欄">
+                <i class="bi bi-layout-sidebar-inset"></i>
+            </button>
+        </div>
+
+        <nav class="blynk-nav">
+            <div class="blynk-nav-group">監控</div>
+            <a href="{{ url_for('dashboard.index') }}"
+               class="blynk-nav-item {% if request.endpoint in ('dashboard.index', 'dashboard.device_detail') %}active{% endif %}">
+                <i class="bi bi-grid-1x2-fill"></i>
+                <span class="blynk-nav-text">設備總覽</span>
+            </a>
+            <a href="{{ url_for('dashboard.live_dashboard') }}"
+               class="blynk-nav-item {% if request.endpoint == 'dashboard.live_dashboard' %}active{% endif %}">
+                <i class="bi bi-display-fill"></i>
+                <span class="blynk-nav-text">NOC 即時牆</span>
+            </a>
+
+            <div class="blynk-nav-group">運維</div>
+            <a href="{{ url_for('main.index') }}"
+               class="blynk-nav-item {% if request.endpoint == 'main.index' %}active{% endif %}">
+                <i class="bi bi-cloud-arrow-up-fill"></i>
+                <span class="blynk-nav-text">韌體與 OTA</span>
+            </a>
+
+            {% if current_user.has_role('admin') %}
+            <div class="blynk-nav-group">系統</div>
+            <a href="{{ url_for('auth.admin_users') }}"
+               class="blynk-nav-item {% if request.endpoint == 'auth.admin_users' %}active{% endif %}">
+                <i class="bi bi-people-fill"></i>
+                <span class="blynk-nav-text">帳號與角色</span>
+            </a>
+            {% endif %}
+        </nav>
+
+        <div class="blynk-sidebar-footer">
+            <div class="blynk-user-card">
+                <div class="blynk-avatar">{{ current_user.username[:1].upper() }}</div>
+                <div class="blynk-user-meta">
+                    <div class="blynk-user-name">{{ current_user.username }}</div>
+                    <span class="blynk-role-pill role-{{ current_user.role }}">{{ current_user.role }}</span>
+                </div>
+            </div>
+            <div class="d-flex gap-2">
+                <a href="{{ url_for('auth.change_password') }}" class="btn btn-sm btn-outline-light flex-fill" aria-label="修改密碼" title="修改密碼">
                     <i class="bi bi-key"></i>
+                    <span class="blynk-footer-actions-label ms-1">密碼</span>
                 </a>
-                <form method="POST" action="{{ url_for('auth.logout') }}" class="d-inline">
+                <form method="POST" action="{{ url_for('auth.logout') }}" class="flex-fill">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit" class="btn btn-sm btn-outline-danger">登出</button>
+                    <button type="submit" class="btn btn-sm btn-outline-danger w-100" aria-label="登出" title="登出">
+                        <i class="bi bi-box-arrow-right"></i>
+                        <span class="blynk-footer-actions-label ms-1">登出</span>
+                    </button>
                 </form>
             </div>
         </div>
-    </nav>
-    {% endif %}
+    </aside>
 
-    {% block body %}{% endblock %}
+    <div class="blynk-main">
+        <header class="blynk-topbar">
+            <div class="blynk-topbar-left">
+                <button type="button" class="btn btn-sm btn-outline-secondary d-lg-none" id="mobileSidebarBtn" aria-label="開啟選單">
+                    <i class="bi bi-list"></i>
+                </button>
+                {% block topbar_left %}
+                <span class="fw-semibold text-truncate">{% block page_heading %}ESP IoT Console{% endblock %}</span>
+                {% endblock %}
+            </div>
+            <div class="blynk-topbar-right">
+                {% block topbar_right %}{% endblock %}
+                <span class="ws-pill" id="topbarWsStatus" style="display:none;">
+                    <span class="ws-dot"></span>
+                    <span class="ws-text">連接中...</span>
+                </span>
+            </div>
+        </header>
 
-    <script src="{{ url_for('static', filename='vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/app-client.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/dashboard-prefs.js') }}"></script>
-    <script src="{{ url_for('static', filename='js/dashboard-widgets.js') }}"></script>
-    {% block scripts %}{% endblock %}
+        <main class="blynk-content">
+            {% block body %}{% endblock %}
+        </main>
+    </div>
+</div>
+{% else %}
+    {% block auth_body %}
+        {% block unauth_content %}{% endblock %}
+    {% endblock %}
+{% endif %}
+
+<div class="toast-container position-fixed bottom-0 end-0 p-3" id="globalToastContainer" style="z-index: 1200;"></div>
+
+<script src="{{ url_for('static', filename='vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/app-client.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard-prefs.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard-widgets.js') }}"></script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

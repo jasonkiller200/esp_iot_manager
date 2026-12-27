@@ -1,704 +1,285 @@
 {% extends "base_dashboard.html" %}
 
-{% block title %}設備監控 - {{ device.mac }}{% endblock %}
+{% block title %}{{ device.name or device.mac }} - ESP IoT Console{% endblock %}
 
 {% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='vendor/gridstack/gridstack.min.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='vendor/gridstack/gridstack-extra.min.css') }}">
 <script src="{{ url_for('static', filename='vendor/chart.js/chart.min.js') }}"></script>
-<style>
-    .controls-grid {
-        display: grid;
-        grid-template-columns: repeat(12, 1fr);
-        gap: 0.75rem;
-    }
+{% endblock %}
 
-    .controls-grid .item {
-        grid-column: span 3;
-    }
+{% block topbar_left %}
+<nav aria-label="breadcrumb" class="d-flex align-items-center gap-2 min-w-0">
+    <a href="{{ url_for('dashboard.index') }}" class="text-decoration-none text-secondary small">設備總覽</a>
+    <span class="text-muted small">/</span>
+    <span class="fw-semibold text-truncate">{{ device.name or device.mac }}</span>
+    <span id="deviceOnlinePill" class="status-pill {% if device.is_online() %}online{% else %}offline{% endif %}">
+        {% if device.is_online() %}線上{% else %}離線{% endif %}
+    </span>
+</nav>
+{% endblock %}
 
-    .metric-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-        gap: 0.75rem;
-    }
-
-    .metric-card {
-        background: var(--bg-elevated);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 0.85rem;
-    }
-
-    .metric-value {
-        font-size: 1.7rem;
-        font-weight: 700;
-    }
-
-    .chart-wrap {
-        height: 290px;
-    }
-
-    .widget-slot {
-        width: 100%;
-        height: 100%;
-    }
-
-    .widget-gauge-wrap {
-        position: relative;
-        width: 100%;
-        height: 100%;
-    }
-
-    .widget-gauge-center {
-        position: absolute;
-        left: 50%;
-        top: 62%;
-        transform: translate(-50%, -50%);
-        font-size: 1.15rem;
-        font-weight: 700;
-        color: var(--text-primary);
-        text-align: center;
-        line-height: 1.1;
-    }
-
-    .widget-gauge-center small {
-        display: block;
-        font-size: 0.75rem;
-        color: var(--text-secondary);
-        font-weight: 500;
-    }
-
-    .widget-progress-wrap {
-        width: 100%;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        gap: 0.75rem;
-    }
-
-    .widget-progress-label {
-        font-size: 0.9rem;
-        color: var(--text-secondary);
-    }
-
-    .widget-progress-value {
-        font-size: 1.1rem;
-        font-weight: 700;
-        color: var(--text-primary);
-    }
-
-    @media (max-width: 992px) {
-        .controls-grid .item {
-            grid-column: span 6;
-        }
-    }
-
-    @media (max-width: 768px) {
-        .controls-grid .item {
-            grid-column: span 12;
-        }
-    }
-</style>
+{% block topbar_right %}
+<select id="deviceSwitch" class="form-select form-select-sm d-none d-md-block" style="width: 210px;" aria-label="切換設備">
+    {% for d in devices %}
+    <option value="{{ d.mac }}" {% if d.mac == device.mac %}selected{% endif %}>
+        {{ d.name or d.mac }} ({{ d.chip_type or 'N/A' }})
+    </option>
+    {% endfor %}
+</select>
+{% if current_user and current_user.has_role('operator') %}
+<button type="button" class="btn btn-sm btn-outline-danger" id="rebootDeviceBtn" aria-label="重啟設備">
+    <i class="bi bi-arrow-repeat"></i><span class="d-none d-sm-inline ms-1">重啟</span>
+</button>
+<button type="button" class="btn btn-sm btn-blynk" id="enterEditBtn">
+    <i class="bi bi-grid-3x3-gap-fill me-1"></i>編輯儀表板
+</button>
+{% else %}
+<span class="badge bg-light text-secondary border"><i class="bi bi-lock-fill me-1"></i>唯讀檢視</span>
+{% endif %}
 {% endblock %}
 
 {% block body %}
-<div class="connection-status" id="connectionStatus">
-    <i class="bi bi-circle-fill text-warning"></i> 連接中...
-</div>
+<div id="deviceDetailRoot"
+     data-mac="{{ device.mac }}"
+     data-chip-type="{{ device.chip_type or '' }}"
+     data-online="{{ '1' if device.is_online() else '0' }}"
+     data-can-edit="{{ '1' if (not current_user or current_user.has_role('operator')) else '0' }}"
+     data-is-admin="{{ '1' if (not current_user or current_user.has_role('admin')) else '0' }}">
 
-<div class="container app-page">
-    <div class="app-header">
-        <div>
-            <h1 class="app-title">設備即時監控</h1>
-            <p class="app-subtitle">{{ device.name or '未命名設備' }} | {{ device.mac }} | {{ device.chip_type or 'N/A' }}</p>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+        <div class="d-flex flex-wrap align-items-center gap-2 small text-secondary">
+            <span class="badge bg-white text-dark border font-mono">MAC: {{ device.mac }}</span>
+            <span class="badge bg-white text-dark border font-mono">IP: {{ device.ip or 'N/A' }}</span>
+            <span class="badge bg-white text-dark border">晶片: {{ device.chip_type or 'N/A' }}</span>
+            <span class="badge bg-white text-dark border font-mono">韌體: v{{ device.version or 'N/A' }}</span>
         </div>
-        <div class="d-flex gap-2">
-            <a href="/dashboard" class="btn btn-outline-secondary"><i class="bi bi-arrow-left"></i> 返回儀表板</a>
-        </div>
-    </div>
 
-    <div class="app-card mb-3">
-        <div class="app-card-header">
-            <strong><i class="bi bi-sliders"></i> 視圖自訂</strong>
-            <div class="d-flex gap-2">
-                <button class="btn btn-sm btn-outline-secondary" id="resetViewBtn">重設</button>
-                <button class="btn btn-sm btn-outline-primary" id="saveViewBtn">儲存設定</button>
-            </div>
-        </div>
-        <div class="app-card-body">
-            <div class="controls-grid">
-                <div class="item">
-                    <label class="form-label small">預設儀表樣式</label>
-                    <select id="defaultWidgetStyle" class="form-select form-select-sm">
-                        <option value="line">折線圖</option>
-                        <option value="bar">長條圖</option>
-                        <option value="area">面積圖</option>
-                        <option value="gauge">指針儀表</option>
-                        <option value="progress">進度條</option>
-                    </select>
-                </div>
-                <div class="item">
-                    <label class="form-label small">資料來源</label>
-                    <select id="sourceType" class="form-select form-select-sm">
-                        <option value="auto" selected>自動（24h內 raw，超過用 hourly）</option>
-                        <option value="raw">即時原始資料</option>
-                        <option value="hourly">小時彙總資料</option>
-                    </select>
-                </div>
-                <div class="item">
-                    <label class="form-label small">時間範圍</label>
-                    <select id="timeRange" class="form-select form-select-sm">
-                        <option value="1">最近 1 小時</option>
-                        <option value="6">最近 6 小時</option>
-                        <option value="24" selected>最近 24 小時</option>
-                        <option value="168">最近 7 天</option>
-                    </select>
-                </div>
-                <div class="item">
-                    <label class="form-label small">設備切換</label>
-                    <select id="deviceSwitch" class="form-select form-select-sm">
-                        {% for d in devices %}
-                        <option value="{{ d.mac }}" {% if d.mac == device.mac %}selected{% endif %}>{{ d.name or d.mac }} ({{ d.mac }})</option>
-                        {% endfor %}
-                    </select>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <div class="app-card mb-3">
-        <div class="app-card-header">
-            <strong><i class="bi bi-terminal"></i> 設備控制</strong>
-            <span class="small text-muted">透過 MQTT 下發控制指令</span>
-        </div>
-        <div class="app-card-body">
-            <div class="row g-2 align-items-end">
-                <div class="col-lg-4 col-md-6">
-                    <label class="form-label small">控制 Pin</label>
-                    <select id="controlPin" class="form-select form-select-sm">
-                        {% for ds in datastreams %}
-                        <option value="{{ ds.pin }}">{{ ds.name }} ({{ ds.pin }})</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                <div class="col-lg-4 col-md-6">
-                    <label class="form-label small">控制值</label>
-                    <input id="controlValue" type="text" class="form-control form-control-sm" placeholder="例如 1 / ON / 75">
-                </div>
-                <div class="col-lg-4 col-md-12 d-flex gap-2">
-                    <button class="btn btn-sm btn-primary" id="sendControlBtn">
-                        <i class="bi bi-send"></i> 發送控制
-                    </button>
-                    <button class="btn btn-sm btn-outline-danger" id="rebootBtn">
-                        <i class="bi bi-arrow-repeat"></i> 重啟設備
-                    </button>
-                </div>
-            </div>
-            <div id="controlResult" class="small mt-2 text-muted">提示：設備韌體需訂閱 `devices/&lt;mac&gt;/control/+` 才會收到控制命令。</div>
-        </div>
-    </div>
-
-    <div class="app-card mb-3">
-        <div class="app-card-header">
-            <strong><i class="bi bi-list-check"></i> 命令追蹤</strong>
-            <div class="d-flex gap-2 align-items-center">
-                <select id="commandStatusFilter" class="form-select form-select-sm" style="min-width: 120px;">
-                    <option value="">全部狀態</option>
-                    <option value="queued">queued</option>
-                    <option value="sent">sent</option>
-                    <option value="ack">ack</option>
-                    <option value="timeout">timeout</option>
-                    <option value="failed">failed</option>
-                </select>
-                <select id="commandTypeFilter" class="form-select form-select-sm" style="min-width: 120px;">
-                    <option value="">全部命令</option>
-                    <option value="control">control</option>
-                    <option value="reboot">reboot</option>
-                </select>
-                <button class="btn btn-sm btn-outline-primary" id="refreshCommandsBtn"><i class="bi bi-arrow-clockwise"></i> 刷新</button>
-            </div>
-        </div>
-        <div class="app-card-body">
-            <div class="table-responsive">
-                <table class="table table-sm align-middle">
-                    <thead>
-                        <tr>
-                            <th>時間</th>
-                            <th>操作者</th>
-                            <th>命令</th>
-                            <th>值</th>
-                            <th>狀態</th>
-                            <th>回應</th>
-                        </tr>
-                    </thead>
-                    <tbody id="commandsTableBody">
-                        <tr><td colspan="6" class="text-muted">尚無命令紀錄</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-
-    <div class="app-card mb-3">
-        <div class="app-card-header">
-            <strong><i class="bi bi-speedometer"></i> 即時數據</strong>
-            <button class="btn btn-sm btn-outline-primary" id="refreshBtn"><i class="bi bi-arrow-clockwise"></i> 刷新</button>
-        </div>
-        <div class="app-card-body">
-            <div class="metric-grid" id="metricsGrid">
-                {% for ds in datastreams %}
-                <div class="metric-card" style="border-left: 4px solid {{ ds.color or '#1f6feb' }}">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div class="fw-semibold" id="ds-name-{{ ds.pin }}">{{ ds.name }}</div>
-                        <span class="badge bg-light text-dark">{{ ds.pin }}</span>
-                    </div>
-                    <div class="metric-value" id="value-{{ ds.pin }}">--</div>
-                    <div class="small text-muted">
-                        <span id="ds-unit-{{ ds.pin }}">{{ ds.unit or '' }}</span>
-                        <span id="time-{{ ds.pin }}" class="ms-2">載入中...</span>
-                    </div>
-                </div>
-                {% endfor %}
-            </div>
-        </div>
-    </div>
-
-    {% for ds in datastreams %}
-    <div class="app-card mb-3">
-        <div class="app-card-header">
-            <strong>{{ ds.name }} ({{ ds.pin }}) 趨勢</strong>
-            <div class="d-flex gap-2">
-                <select class="form-select form-select-sm ds-widget-type" data-pin="{{ ds.pin }}" style="min-width: 145px;">
-                    <option value="line">折線圖</option>
-                    <option value="bar">長條圖</option>
-                    <option value="area">面積圖</option>
-                    <option value="gauge">指針儀表</option>
-                    <option value="progress">進度條</option>
-                </select>
-                {% if not current_user or current_user.has_role('operator') %}
-                <button class="btn btn-sm btn-outline-secondary btn-edit-ds"
-                        data-id="{{ ds.id }}"
-                        data-pin="{{ ds.pin }}"
-                        data-name="{{ ds.name or '' }}"
-                        data-unit="{{ ds.unit or '' }}"
-                        data-color="{{ ds.color or '#1f6feb' }}"
-                        data-min="{{ ds.min_value }}"
-                        data-max="{{ ds.max_value }}">
-                    <i class="bi bi-gear"></i> 編輯資料流
+        <ul class="nav nav-pills nav-sm" id="deviceTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link active py-1 px-3 small" data-bs-toggle="pill" data-bs-target="#tabDashboard" type="button">
+                    <i class="bi bi-grid-1x2 me-1"></i>儀表板
                 </button>
-                {% endif %}
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link py-1 px-3 small" data-bs-toggle="pill" data-bs-target="#tabCommands" type="button">
+                    <i class="bi bi-terminal me-1"></i>命令紀錄
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link py-1 px-3 small" data-bs-toggle="pill" data-bs-target="#tabDatastreams" type="button">
+                    <i class="bi bi-sliders2 me-1"></i>資料流 ({{ datastreams|length }})
+                </button>
+            </li>
+        </ul>
+    </div>
+
+    <div class="tab-content">
+        <!-- Tab 1: Blynk 自由拖拉儀表板 -->
+        <div class="tab-pane fade show active" id="tabDashboard" role="tabpanel">
+            <div class="blynk-edit-banner d-none" id="blynkEditBanner">
+                <div class="d-flex align-items-center gap-2">
+                    <i class="bi bi-pencil-square text-success"></i>
+                    <strong>編輯模式</strong>
+                    <span class="small text-secondary">拖曳卡片標題調整位置、拉動右下角調整大小</span>
+                    <span class="badge bg-warning text-dark d-none" id="dirtyBadge">未儲存</span>
+                </div>
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <select id="templateSelect" class="form-select form-select-sm" style="width: 170px;" aria-label="選擇樣板"></select>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="applyTemplateBtn">套用</button>
+                    <button type="button" class="btn btn-sm btn-outline-primary" id="saveTemplateBtn">另存樣板</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" id="resetLayoutBtn">重設</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="cancelEditBtn">取消</button>
+                    <button type="button" class="btn btn-sm btn-blynk" id="saveLayoutBtn">
+                        <i class="bi bi-check-lg me-1"></i>儲存排版
+                    </button>
+                </div>
+            </div>
+
+            <div class="blynk-workspace">
+                <aside class="blynk-palette d-none" id="blynkPalettePanel">
+                    <div class="fw-semibold small text-uppercase text-secondary mb-2">Widget Box（點擊加入）</div>
+                    <div id="blynkPaletteList"></div>
+                </aside>
+
+                <div class="blynk-canvas-wrap" id="blynkCanvasWrap">
+                    <div class="grid-stack" id="blynkGrid"></div>
+                </div>
+
+                <aside class="blynk-inspector d-none" id="blynkInspectorPanel">
+                    <div class="fw-semibold small text-uppercase text-secondary mb-2">元件屬性設定</div>
+                    <div id="blynkInspectorBody">
+                        <div class="small text-muted">點擊畫布上任一元件即可設定屬性</div>
+                    </div>
+                </aside>
             </div>
         </div>
-        <div class="app-card-body">
-            <div class="chart-wrap"><div class="widget-slot" id="widget-{{ ds.pin }}"></div></div>
-            <div class="row text-center mt-3">
-                <div class="col-3"><div class="small text-muted">最小值</div><div id="min-{{ ds.pin }}">--</div></div>
-                <div class="col-3"><div class="small text-muted">最大值</div><div id="max-{{ ds.pin }}">--</div></div>
-                <div class="col-3"><div class="small text-muted">平均值</div><div id="avg-{{ ds.pin }}">--</div></div>
-                <div class="col-3"><div class="small text-muted">數據點數</div><div id="count-{{ ds.pin }}">--</div></div>
+
+        <!-- Tab 2: 命令追蹤紀錄 -->
+        <div class="tab-pane fade" id="tabCommands" role="tabpanel">
+            <div class="app-card">
+                <div class="app-card-header">
+                    <strong>命令追蹤紀錄（台灣時間）</strong>
+                    <div class="d-flex gap-2">
+                        <select id="commandStatusFilter" class="form-select form-select-sm" style="width: 120px;" aria-label="命令狀態篩選">
+                            <option value="">全部狀態</option>
+                            <option value="ack">ACK</option>
+                            <option value="sent">SENT</option>
+                            <option value="timeout">TIMEOUT</option>
+                            <option value="failed">FAILED</option>
+                        </select>
+                        <select id="commandTypeFilter" class="form-select form-select-sm" style="width: 120px;" aria-label="命令類型篩選">
+                            <option value="">全部類型</option>
+                            <option value="control">控制</option>
+                            <option value="reboot">重啟</option>
+                        </select>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="refreshCommandsBtn">刷新</button>
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>時間</th>
+                                <th>操作者</th>
+                                <th>指令 / Pin</th>
+                                <th>值</th>
+                                <th>狀態</th>
+                                <th>設備回應</th>
+                            </tr>
+                        </thead>
+                        <tbody id="commandsTableBody">
+                            <tr><td colspan="6" class="text-center text-muted py-3">載入中...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- Tab 3: 資料流管理 -->
+        <div class="tab-pane fade" id="tabDatastreams" role="tabpanel">
+            <div class="app-card">
+                <div class="app-card-header"><strong>Virtual Pin 資料流定義</strong></div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Pin</th>
+                                <th>顯示名稱</th>
+                                <th>型別</th>
+                                <th>範圍</th>
+                                <th>單位</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% if datastreams %}
+                                {% for ds in datastreams %}
+                                <tr>
+                                    <td><code class="font-mono">{{ ds.pin }}</code></td>
+                                    <td class="fw-semibold">{{ ds.name }}</td>
+                                    <td class="small text-muted">{{ ds.data_type }}</td>
+                                    <td class="tabular-nums small">{{ ds.min_value }} ~ {{ ds.max_value }}</td>
+                                    <td>{{ ds.unit or '-' }}</td>
+                                    <td>
+                                        {% if not current_user or current_user.has_role('operator') %}
+                                        <button type="button" class="btn btn-sm btn-outline-secondary btn-edit-ds"
+                                                data-id="{{ ds.id }}"
+                                                data-pin="{{ ds.pin }}"
+                                                data-name="{{ ds.name or '' }}"
+                                                data-unit="{{ ds.unit or '' }}"
+                                                data-color="{{ ds.color or '#23C48E' }}"
+                                                data-min="{{ ds.min_value }}"
+                                                data-max="{{ ds.max_value }}">
+                                            <i class="bi bi-pencil me-1"></i>編輯
+                                        </button>
+                                        {% else %}
+                                        <span class="text-muted small">唯讀</span>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                                {% endfor %}
+                            {% else %}
+                                <tr><td colspan="6" class="text-center text-muted py-4">此設備尚未註冊任何 Virtual Pin 資料流</td></tr>
+                            {% endif %}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     </div>
-    {% endfor %}
 </div>
 
+<!-- 編輯資料流 Modal -->
 <div class="modal fade" id="editDsModal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title">編輯數據流 (<span id="modalPin"></span>)</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h5 class="modal-title">編輯資料流 (<span id="modalPin" class="font-mono"></span>)</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="關閉"></button>
             </div>
             <div class="modal-body">
                 <input type="hidden" id="editDsId">
                 <div class="mb-2">
-                    <label class="form-label">顯示名稱</label>
+                    <label class="form-label" for="editDsName">顯示名稱</label>
                     <input type="text" class="form-control" id="editDsName">
                 </div>
                 <div class="mb-2">
-                    <label class="form-label">單位</label>
+                    <label class="form-label" for="editDsUnit">單位</label>
                     <input type="text" class="form-control" id="editDsUnit">
                 </div>
                 <div class="mb-2">
-                    <label class="form-label">顏色</label>
-                    <input type="color" class="form-control form-control-color" id="editDsColor" value="#1f6feb">
+                    <label class="form-label" for="editDsColor">顏色</label>
+                    <input type="color" class="form-control form-control-color" id="editDsColor" value="#23C48E">
                 </div>
                 <div class="row">
                     <div class="col-6">
-                        <label class="form-label">最小值</label>
+                        <label class="form-label" for="editDsMin">最小值</label>
                         <input type="number" step="any" class="form-control" id="editDsMin">
                     </div>
                     <div class="col-6">
-                        <label class="form-label">最大值</label>
+                        <label class="form-label" for="editDsMax">最大值</label>
                         <input type="number" step="any" class="form-control" id="editDsMax">
                     </div>
                 </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
-                <button type="button" class="btn btn-primary" onclick="saveDsSettings()">儲存變更</button>
+                <button type="button" class="btn btn-blynk" id="saveDsSettingsBtn">儲存變更</button>
             </div>
         </div>
     </div>
 </div>
+
+<!-- 重啟設備確認 Modal -->
+<div class="modal fade" id="rebootConfirmModal" tabindex="-1">
+    <div class="modal-dialog modal-sm">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h6 class="modal-title">確認重啟設備</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="關閉"></button>
+            </div>
+            <div class="modal-body small">
+                確定要透過 MQTT 向 <code>{{ device.mac }}</code> 下發重啟指令嗎？
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">取消</button>
+                <button type="button" class="btn btn-sm btn-danger" id="confirmRebootBtn">確認重啟</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="application/json" id="deviceInitPayload">{{ {"datastreams": datastreams_json} | tojson }}</script>
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='vendor/socket.io/socket.io.min.js') }}"></script>
-<script>
-const deviceMac = '{{ device.mac }}';
-const datastreams = {{ datastreams_json | tojson }};
-const devices = {{ devices_json | tojson }};
-const widgets = {};
-const historyCache = {};
-const widgetTypes = {};
-const socket = io();
-const editDsModal = new bootstrap.Modal(document.getElementById('editDsModal'));
-const PREF_KEY = `device_view_${deviceMac}`;
-
-function getViewConfig() {
-    const perPin = {};
-    document.querySelectorAll('.ds-widget-type').forEach((sel) => {
-        perPin[sel.dataset.pin] = sel.value;
-    });
-
-    return {
-        defaultWidgetStyle: document.getElementById('defaultWidgetStyle').value,
-        sourceType: document.getElementById('sourceType').value,
-        timeRange: Number(document.getElementById('timeRange').value || 24),
-        perPinWidget: perPin,
-    };
-}
-
-function applyViewConfig(cfg) {
-    if (cfg.defaultWidgetStyle) document.getElementById('defaultWidgetStyle').value = cfg.defaultWidgetStyle;
-    if (cfg.sourceType) document.getElementById('sourceType').value = cfg.sourceType;
-    if (cfg.timeRange) document.getElementById('timeRange').value = String(cfg.timeRange);
-
-    const defaultStyle = document.getElementById('defaultWidgetStyle').value;
-    const perPin = cfg.perPinWidget || {};
-    document.querySelectorAll('.ds-widget-type').forEach((sel) => {
-        sel.value = perPin[sel.dataset.pin] || defaultStyle;
-        widgetTypes[sel.dataset.pin] = sel.value;
-    });
-}
-
-function saveViewConfig() {
-    DashboardPrefs.save(PREF_KEY, getViewConfig());
-}
-
-function resetViewConfig() {
-    DashboardPrefs.clear(PREF_KEY);
-    applyViewConfig({ defaultWidgetStyle: 'line', sourceType: 'auto', timeRange: 24, perPinWidget: {} });
-    reloadAllCharts();
-}
-
-function updateConnectionStatus(status) {
-    const el = document.getElementById('connectionStatus');
-    if (status === 'connected') {
-        el.innerHTML = '<i class="bi bi-circle-fill text-success"></i> 已連接';
-    } else {
-        el.innerHTML = '<i class="bi bi-circle-fill text-danger"></i> 未連接';
-    }
-}
-
-function updateMetric(pin, value, timestamp) {
-    const valEl = document.getElementById(`value-${pin}`);
-    const timeEl = document.getElementById(`time-${pin}`);
-    if (valEl) {
-        const num = Number(value);
-        valEl.textContent = Number.isFinite(num) ? num.toFixed(2) : value;
-    }
-    if (timeEl && timestamp) {
-        timeEl.textContent = new Date(timestamp).toLocaleTimeString('zh-TW');
-    }
-}
-
-function updateStats(pin, values) {
-    if (!values.length) return;
-    document.getElementById(`min-${pin}`).textContent = Math.min(...values).toFixed(2);
-    document.getElementById(`max-${pin}`).textContent = Math.max(...values).toFixed(2);
-    document.getElementById(`avg-${pin}`).textContent = (values.reduce((a, b) => a + b, 0) / values.length).toFixed(2);
-    document.getElementById(`count-${pin}`).textContent = values.length;
-}
-
-function loadChartData(pin) {
-    const cfg = getViewConfig();
-    const style = widgetTypes[pin] || cfg.defaultWidgetStyle;
-    const sourceType = cfg.sourceType;
-    const hours = cfg.timeRange;
-    const url = `/dashboard/api/device/${deviceMac}/data/${pin}?hours=${hours}&limit=500&source=${sourceType}`;
-
-    return ApiClient.json(url)
-        .then(data => {
-            const points = data
-                .map(d => ({
-                    label: new Date(d.timestamp).toLocaleString('zh-TW', { hour12: false }),
-                    value: Number(d.value)
-                }))
-                .filter(p => Number.isFinite(p.value));
-            historyCache[pin] = points;
-            const ds = datastreams.find(x => x.pin === pin) || {};
-            const color = ds.color || '#1f6feb';
-            const slot = document.getElementById(`widget-${pin}`);
-            if (!slot) return;
-
-            if (widgets[pin]) widgets[pin].destroy();
-            widgets[pin] = DashboardWidgets.create(style, {
-                container: slot,
-                label: ds.name || pin,
-                color,
-                unit: ds.unit || '',
-                minValue: Number(ds.min_value),
-                maxValue: Number(ds.max_value)
-            });
-
-            widgets[pin].setHistory(points);
-            updateStats(pin, points.map(p => p.value));
-        })
-        .catch(err => console.error('loadChartData error', pin, err));
-}
-
-function reloadAllCharts() {
-    saveViewConfig();
-    Promise.all(datastreams.map(ds => loadChartData(ds.pin)));
-}
-
-function setAllWidgetType(style) {
-    document.querySelectorAll('.ds-widget-type').forEach((sel) => {
-        sel.value = style;
-        widgetTypes[sel.dataset.pin] = style;
-    });
-    reloadAllCharts();
-}
-
-function refreshAllData() {
-    ApiClient.json(`/dashboard/api/device/${deviceMac}/datastreams`)
-        .then(streams => {
-            streams.forEach(ds => {
-                if (ds.latest_value !== null) updateMetric(ds.pin, ds.latest_value, ds.latest_time);
-            });
-        })
-        .catch(err => {
-            console.error('refreshAllData error', err);
-        });
-}
-
-function setControlResult(message, level) {
-    const el = document.getElementById('controlResult');
-    el.textContent = message;
-    el.className = 'small mt-2';
-    if (level === 'success') el.classList.add('text-success');
-    else if (level === 'error') el.classList.add('text-danger');
-    else el.classList.add('text-muted');
-}
-
-function sendControlCommand() {
-    const pin = document.getElementById('controlPin').value;
-    const value = document.getElementById('controlValue').value;
-
-    if (!pin) {
-        setControlResult('請先選擇控制 Pin', 'error');
-        return;
-    }
-    if (!value) {
-        setControlResult('請輸入控制值', 'error');
-        return;
-    }
-
-    ApiClient.json(`/dashboard/device/${deviceMac}/control`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin, value })
-    })
-    .then(data => {
-        if (data.status !== 'ok') {
-            setControlResult(`發送失敗：${data.message || '未知錯誤'}`, 'error');
-            return;
-        }
-        setControlResult(`已發送控制：${pin} = ${value}（命令ID: ${data.command_id || 'N/A'}）`, 'success');
-        refreshCommands();
-    })
-    .catch(err => {
-        setControlResult(`發送失敗：${err.message}`, 'error');
-    });
-}
-
-function rebootDevice() {
-    if (!confirm('確定要重啟此設備嗎？')) return;
-
-    ApiClient.json(`/dashboard/device/${deviceMac}/reboot`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-    })
-    .then(data => {
-        if (data.status !== 'ok') {
-            setControlResult(`重啟命令失敗：${data.message || '未知錯誤'}`, 'error');
-            return;
-        }
-        setControlResult(`重啟命令已送出（命令ID: ${data.command_id || 'N/A'}）`, 'success');
-        refreshCommands();
-    })
-    .catch(err => {
-        setControlResult(`重啟命令失敗：${err.message}`, 'error');
-    });
-}
-
-function openEditDsModal(id, pin, name, unit, color, min, max) {
-    document.getElementById('editDsId').value = id;
-    document.getElementById('modalPin').textContent = pin;
-    document.getElementById('editDsName').value = name;
-    document.getElementById('editDsUnit').value = unit;
-    document.getElementById('editDsColor').value = color;
-    document.getElementById('editDsMin').value = min;
-    document.getElementById('editDsMax').value = max;
-    editDsModal.show();
-}
-
-function saveDsSettings() {
-    const id = document.getElementById('editDsId').value;
-    const payload = {
-        name: document.getElementById('editDsName').value,
-        unit: document.getElementById('editDsUnit').value,
-        color: document.getElementById('editDsColor').value,
-        min_value: document.getElementById('editDsMin').value,
-        max_value: document.getElementById('editDsMax').value
-    };
-
-    ApiClient.json(`/dashboard/datastream/${id}/edit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-    })
-    .then(data => {
-        if (data.status === 'ok') {
-            editDsModal.hide();
-            location.reload();
-        }
-    })
-    .catch(err => {
-        setControlResult(`更新資料流失敗：${err.message}`, 'error');
-    });
-}
-
-function renderCommandStatus(status) {
-    if (status === 'ack') return '<span class="badge bg-success">ACK</span>';
-    if (status === 'failed') return '<span class="badge bg-danger">FAILED</span>';
-    if (status === 'timeout') return '<span class="badge bg-warning text-dark">TIMEOUT</span>';
-    if (status === 'sent') return '<span class="badge bg-primary">SENT</span>';
-    return `<span class="badge bg-secondary">${escapeHtml(status || 'queued')}</span>`;
-}
-
-function refreshCommands() {
-    const status = document.getElementById('commandStatusFilter').value;
-    const type = document.getElementById('commandTypeFilter').value;
-    const qs = new URLSearchParams({ limit: '20' });
-    if (status) qs.set('status', status);
-    if (type) qs.set('type', type);
-
-    ApiClient.json(`/dashboard/device/${deviceMac}/commands?${qs.toString()}`)
-        .then(rows => {
-            const tbody = document.getElementById('commandsTableBody');
-            if (!rows.length) {
-                tbody.innerHTML = '<tr><td colspan="6" class="text-muted">尚無命令紀錄</td></tr>';
-                return;
-            }
-
-            tbody.innerHTML = rows.map(r => {
-                const time = r.created_at ? escapeHtml(new Date(r.created_at).toLocaleString('zh-TW')) : '--';
-                const cmd = escapeHtml(r.command_type === 'reboot' ? 'system/reboot' : `${r.pin || ''}`);
-                const resp = escapeHtml(r.ack_message || r.error_message || '--');
-                const actor = escapeHtml(r.requested_by || '--');
-                const val = escapeHtml(r.value || '--');
-                return `
-                    <tr>
-                        <td>${time}</td>
-                        <td>${actor}</td>
-                        <td><code>${cmd}</code></td>
-                        <td>${val}</td>
-                        <td>${renderCommandStatus(r.status)}</td>
-                        <td>${resp}</td>
-                    </tr>
-                `;
-            }).join('');
-        })
-        .catch(err => {
-            console.error('refreshCommands error', err);
-        });
-}
-
-socket.on('connect', () => {
-    updateConnectionStatus('connected');
-    socket.emit('subscribe_device', { device_mac: deviceMac });
-});
-socket.on('disconnect', () => updateConnectionStatus('disconnected'));
-socket.on('data_update', (data) => {
-    if (data.device_mac !== deviceMac) return;
-    updateMetric(data.pin, data.value, data.timestamp);
-    if (widgets[data.pin]) {
-        widgets[data.pin].setLatest(data.value);
-    }
-
-    const num = Number(data.value);
-    if (Number.isFinite(num)) {
-        const cache = historyCache[data.pin] || [];
-        cache.push({
-            label: new Date(data.timestamp || Date.now()).toLocaleString('zh-TW', { hour12: false }),
-            value: num
-        });
-        if (cache.length > 500) cache.shift();
-        historyCache[data.pin] = cache;
-        updateStats(data.pin, cache.map(p => p.value));
-    }
-});
-
-document.getElementById('defaultWidgetStyle').addEventListener('change', (e) => {
-    setAllWidgetType(e.target.value);
-});
-document.getElementById('sourceType').addEventListener('change', reloadAllCharts);
-document.getElementById('timeRange').addEventListener('change', reloadAllCharts);
-document.getElementById('saveViewBtn').addEventListener('click', () => {
-    saveViewConfig();
-    reloadAllCharts();
-});
-document.getElementById('resetViewBtn').addEventListener('click', resetViewConfig);
-document.getElementById('refreshBtn').addEventListener('click', refreshAllData);
-document.getElementById('sendControlBtn').addEventListener('click', sendControlCommand);
-document.getElementById('rebootBtn').addEventListener('click', rebootDevice);
-document.getElementById('refreshCommandsBtn').addEventListener('click', refreshCommands);
-document.getElementById('commandStatusFilter').addEventListener('change', refreshCommands);
-document.getElementById('commandTypeFilter').addEventListener('change', refreshCommands);
-document.getElementById('deviceSwitch').addEventListener('change', (e) => {
-    const mac = e.target.value;
-    if (mac !== deviceMac) window.location.href = `/dashboard/device/${mac}`;
-});
-document.querySelectorAll('.ds-widget-type').forEach((sel) => {
-    sel.addEventListener('change', (e) => {
-        const pin = e.target.dataset.pin;
-        widgetTypes[pin] = e.target.value;
-        reloadAllCharts();
-    });
-});
-
-document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.btn-edit-ds');
-    if (!btn) return;
-    openEditDsModal(
-        btn.dataset.id,
-        btn.dataset.pin,
-        btn.dataset.name,
-        btn.dataset.unit,
-        btn.dataset.color,
-        btn.dataset.min,
-        btn.dataset.max
-    );
-});
-
-applyViewConfig(DashboardPrefs.load(PREF_KEY, { defaultWidgetStyle: 'line', sourceType: 'auto', timeRange: 24, perPinWidget: {} }));
-reloadAllCharts();
-refreshAllData();
-refreshCommands();
-setInterval(() => { if (!document.hidden) refreshAllData(); }, 10000);
-setInterval(() => { if (!document.hidden) refreshCommands(); }, 5000);
-</script>
+<script src="{{ url_for('static', filename='vendor/gridstack/gridstack-all.js') }}"></script>
+<script src="{{ url_for('static', filename='js/blynk/blynk-store.js') }}"></script>
+<script src="{{ url_for('static', filename='js/blynk/blynk-superchart.js') }}"></script>
+<script src="{{ url_for('static', filename='js/blynk/blynk-widgets.js') }}"></script>
+<script src="{{ url_for('static', filename='js/blynk/blynk-grid.js') }}"></script>
+<script src="{{ url_for('static', filename='js/blynk/blynk-editor.js') }}"></script>
+<script src="{{ url_for('static', filename='js/blynk/device-detail-page.js') }}"></script>
 {% endblock %}

@@ -2,6 +2,10 @@
 
 此資料夾集中專案文件，依月份歸檔。
 
+## 正式部屬指南（最新）
+
+- `deploy/linux/LINUX_DEPLOY_GUIDE.md` — Linux 原生正式環境部屬手冊（免 Docker／台灣時區／Blynk 2.0 看板／RBAC）
+
 ## 2026-03
 
 - `docs/2026-03/COMMERCIALIZATION_4W_PLAN.md`

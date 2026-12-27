@@ -3,6 +3,7 @@ from app.models.firmware import Firmware
 from app.models.datastream import DataStream, DataPoint, HourlyAggregate
 from app.models.command import DeviceCommand
 from app.models.user import User
+from app.models.dashboard_layout import DashboardTemplate, DeviceLayout
 
 __all__ = [
     "Device",
@@ -12,4 +13,6 @@ __all__ = [
     "HourlyAggregate",
     "DeviceCommand",
     "User",
+    "DashboardTemplate",
+    "DeviceLayout",
 ]

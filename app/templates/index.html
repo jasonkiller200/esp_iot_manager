@@ -1,180 +1,219 @@
 {% extends "base_dashboard.html" %}
 
-{% block title %}ESP-IoT 管理控制台{% endblock %}
+{% block title %}韌體與 OTA 管理 - ESP IoT Console{% endblock %}
+{% block page_heading %}韌體與 OTA 管理{% endblock %}
 
 {% block body %}
-<div class="container app-page">
-    <div class="app-header">
-        <div>
-            <h1 class="app-title">ESP-IoT 管理控制台</h1>
-            <p class="app-subtitle">韌體版本管理、設備更新派送與監控入口</p>
-        </div>
-        <a href="/dashboard" class="btn btn-primary">
-            <i class="bi bi-speedometer2"></i> 前往監控儀表板
-        </a>
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+    {% for category, message in messages %}
+      <div class="alert alert-{{ category }} alert-dismissible fade show py-2 small" role="alert">
+        {{ message }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="關閉"></button>
+      </div>
+    {% endfor %}
+  {% endif %}
+{% endwith %}
+
+{% if current_user and not current_user.has_role('admin') %}
+<div class="alert alert-light border small py-2 mb-3">
+    <i class="bi bi-lock-fill me-1 text-secondary"></i>
+    您目前的權限為 <strong>{{ current_user.role }}</strong>，僅可檢視與下載韌體；上傳、設為最新與推送 OTA 需 Admin 權限。
+</div>
+{% endif %}
+
+{% if not current_user or current_user.has_role('admin') %}
+<div class="app-card mb-3">
+    <div class="app-card-header"><strong><i class="bi bi-cloud-arrow-up me-1 text-success"></i>上傳新韌體 (.bin)</strong></div>
+    <div class="app-card-body">
+        <form action="/upload" method="post" enctype="multipart/form-data" class="row g-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="col-lg-3 col-md-6">
+                <input type="file" name="file" class="form-control form-control-sm" accept=".bin" required aria-label="韌體檔案">
+            </div>
+            <div class="col-lg-2 col-md-6">
+                <input type="text" name="version" class="form-control form-control-sm" placeholder="版本號" value="1.0.0" required aria-label="版本號">
+            </div>
+            <div class="col-lg-2 col-md-6">
+                <select name="chip_type" class="form-select form-select-sm" aria-label="晶片類型">
+                    <option value="ESP8266" selected>ESP8266</option>
+                    <option value="ESP32">ESP32</option>
+                    <option value="ESP32-S3">ESP32-S3</option>
+                    <option value="ESP32-C3">ESP32-C3</option>
+                </select>
+            </div>
+            <div class="col-lg-3 col-md-6">
+                <input type="text" name="description" class="form-control form-control-sm" placeholder="版本說明 (選填)" aria-label="版本說明">
+            </div>
+            <div class="col-lg-2 col-md-12 d-grid">
+                <button type="submit" class="btn btn-sm btn-blynk">開始上傳</button>
+            </div>
+        </form>
     </div>
+</div>
+{% endif %}
 
-    {% with messages = get_flashed_messages(with_categories=true) %}
-      {% if messages %}
-        {% for category, message in messages %}
-          <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
-            {{ message }}
-            <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-          </div>
-        {% endfor %}
-      {% endif %}
-    {% endwith %}
-
-    {% if not current_user or current_user.has_role('admin') %}
-    <div class="app-card mb-3">
-        <div class="app-card-header"><strong>上傳新韌體 (.bin)</strong></div>
-        <div class="app-card-body">
-            <form action="/upload" method="post" enctype="multipart/form-data" class="row g-2">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <div class="col-lg-3 col-md-6">
-                    <input type="file" name="file" class="form-control" accept=".bin" required>
-                </div>
-                <div class="col-lg-2 col-md-6">
-                    <input type="text" name="version" class="form-control" placeholder="版本號" value="1.0.0" required>
-                </div>
-                <div class="col-lg-2 col-md-6">
-                    <select name="chip_type" class="form-select">
-                        <option value="ESP8266" selected>ESP8266</option>
-                        <option value="ESP32">ESP32</option>
-                        <option value="ESP32-S3">ESP32-S3</option>
-                        <option value="ESP32-C3">ESP32-C3</option>
-                    </select>
-                </div>
-                <div class="col-lg-3 col-md-6">
-                    <input type="text" name="description" class="form-control" placeholder="描述 (選填)">
-                </div>
-                <div class="col-lg-2 col-md-12 d-grid">
-                    <button type="submit" class="btn btn-primary">開始上傳</button>
-                </div>
-            </form>
-        </div>
-    </div>
-    {% endif %}
-
-    <div class="row g-3">
-        <div class="col-lg-8">
-            <div class="app-card h-100">
-                <div class="app-card-header"><strong>目前在線設備</strong></div>
-                <div class="app-card-body p-0">
-                    <div class="table-responsive">
-                        <table class="table table-hover mb-0 align-middle">
-                            <thead class="table-light">
-                                <tr>
-                                    <th>MAC</th>
-                                    <th>IP</th>
-                                    <th>版本</th>
-                                    <th>晶片</th>
-                                    <th>狀態</th>
-                                    <th>最後更新（台灣時間）</th>
-                                    <th>操作</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% if devices %}
-                                    {% for dev in devices %}
-                                    <tr>
-                                        <td><code>{{ dev.mac }}</code></td>
-                                        <td>{{ dev.ip or '-' }}</td>
-                                        <td>{{ dev.version or '-' }}</td>
-                                        <td>{{ dev.chip_type or '-' }}</td>
-                                        <td>
-                                            {% if dev.pending_update %}
-                                            <span class="badge bg-warning text-dark">待更新</span>
-                                            {% else %}
-                                            <span class="badge bg-success">正常</span>
-                                            {% endif %}
-                                        </td>
-                                        <td>{{ dev.last_seen.strftime('%Y-%m-%d %H:%M:%S') if dev.last_seen else '-' }}</td>
-                                        <td>
-                                            {% if not current_user or current_user.has_role('admin') %}
-                                            <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#updateModal{{ dev.id }}">
-                                                推送更新
-                                            </button>
-
-                                            <div class="modal fade" id="updateModal{{ dev.id }}" tabindex="-1">
-                                                <div class="modal-dialog">
-                                                    <div class="modal-content">
-                                                        <div class="modal-header">
-                                                            <h5 class="modal-title">推送更新 - {{ dev.mac }}</h5>
-                                                            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                                                        </div>
-                                                        <form method="POST" action="/device/push_update/{{ dev.id }}">
-                                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                                            <div class="modal-body">
-                                                                <p class="mb-1">目前版本: {{ dev.version or 'N/A' }}</p>
-                                                                <p>晶片類型: <strong>{{ dev.chip_type or 'UNKNOWN' }}</strong>（僅顯示相容韌體）</p>
-                                                                <label class="form-label">選擇要推送的版本</label>
-                                                                <select name="version" class="form-select" required>
-                                                                    <option value="">-- 選擇版本 --</option>
-                                                                    {% for fw in firmwares %}
-                                                                        {% if fw.chip_type == (dev.chip_type or '').upper() %}
-                                                                        <option value="{{ fw.version }}">v{{ fw.version }} ({{ fw.chip_type }}) - {{ fw.filename }}</option>
-                                                                        {% endif %}
-                                                                    {% endfor %}
-                                                                </select>
-                                                            </div>
-                                                            <div class="modal-footer">
-                                                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
-                                                                <button type="submit" class="btn btn-primary">確認推送</button>
-                                                            </div>
-                                                        </form>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            {% else %}
-                                            <span class="text-muted small">僅管理員</span>
-                                            {% endif %}
-                                        </td>
-                                    </tr>
-                                    {% endfor %}
-                                {% else %}
-                                    <tr><td colspan="7" class="text-center py-4 text-muted">尚未偵測到設備...</td></tr>
+<div class="row g-3">
+    <div class="col-lg-8">
+        <div class="app-card h-100">
+            <div class="app-card-header"><strong>已納管設備 ({{ devices|length }})</strong></div>
+            <div class="app-card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-hover mb-0 align-middle">
+                        <thead class="table-light">
+                            <tr>
+                                <th>MAC</th>
+                                <th>IP</th>
+                                <th>版本</th>
+                                <th>晶片</th>
+                                <th>OTA 狀態</th>
+                                <th>最後更新（台灣時間）</th>
+                                {% if not current_user or current_user.has_role('admin') %}
+                                <th>操作</th>
                                 {% endif %}
-                            </tbody>
-                        </table>
-                    </div>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% if devices %}
+                                {% for dev in devices %}
+                                <tr>
+                                    <td><a href="/dashboard/device/{{ dev.mac }}" class="text-decoration-none font-mono">{{ dev.mac }}</a></td>
+                                    <td class="font-mono small">{{ dev.ip or '-' }}</td>
+                                    <td class="font-mono small">{{ dev.version or '-' }}</td>
+                                    <td><span class="badge bg-light text-dark border">{{ dev.chip_type or '-' }}</span></td>
+                                    <td>
+                                        {% if dev.pending_update %}
+                                        <span class="badge bg-warning text-dark">待更新</span>
+                                        {% else %}
+                                        <span class="badge bg-success">正常</span>
+                                        {% endif %}
+                                    </td>
+                                    <td class="tabular-nums small">{{ dev.last_seen.strftime('%Y-%m-%d %H:%M:%S') if dev.last_seen else '-' }}</td>
+                                    {% if not current_user or current_user.has_role('admin') %}
+                                    <td>
+                                        <button type="button" class="btn btn-sm btn-outline-primary btn-push-ota"
+                                                data-device-id="{{ dev.id }}"
+                                                data-device-mac="{{ dev.mac }}"
+                                                data-device-version="{{ dev.version or 'N/A' }}"
+                                                data-device-chip="{{ (dev.chip_type or '')|upper }}">
+                                            推送更新
+                                        </button>
+                                    </td>
+                                    {% endif %}
+                                </tr>
+                                {% endfor %}
+                            {% else %}
+                                <tr><td colspan="7" class="text-center py-4 text-muted">尚未偵測到設備...</td></tr>
+                            {% endif %}
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </div>
-        <div class="col-lg-4">
-            <div class="app-card h-100">
-                <div class="app-card-header"><strong>可用韌體</strong></div>
-                <div class="app-card-body p-0">
-                    <ul class="list-group list-group-flush">
-                        {% for fw in firmwares %}
-                        <li class="list-group-item">
-                            <div class="fw-bold">v{{ fw.version }}
-                                {% if fw.is_active %}<span class="badge bg-success ms-1">最新</span>{% endif %}
-                            </div>
-                            <div class="small text-muted">{{ fw.chip_type }} - {{ fw.filename }}</div>
-                            {% if fw.sha256 %}<div class="small text-muted">SHA256: <code>{{ fw.sha256[:16] }}...</code></div>{% endif %}
-                            {% if fw.description %}<div class="small mt-1">{{ fw.description }}</div>{% endif %}
-                            <div class="mt-2 d-flex gap-2 flex-wrap">
-                                <a href="/ota/{{ fw.filename }}" class="btn btn-sm btn-outline-secondary">下載</a>
-                                {% if not current_user or current_user.has_role('admin') %}
-                                    {% if not fw.is_active %}
-                                    <form method="POST" action="/firmware/set_latest/{{ fw.id }}">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="btn btn-sm btn-outline-primary">設為最新</button>
-                                    </form>
-                                    {% endif %}
-                                    <form method="POST" action="/firmware/delete/{{ fw.id }}" onsubmit="return confirm('確定要刪除嗎?');">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="btn btn-sm btn-outline-danger">刪除</button>
-                                    </form>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="app-card h-100">
+            <div class="app-card-header"><strong>可用韌體 ({{ firmwares|length }})</strong></div>
+            <div class="app-card-body p-0">
+                <ul class="list-group list-group-flush">
+                    {% for fw in firmwares %}
+                    <li class="list-group-item">
+                        <div class="fw-bold">v{{ fw.version }}
+                            {% if fw.is_active %}<span class="badge bg-success ms-1">最新</span>{% endif %}
+                        </div>
+                        <div class="small text-muted font-mono">{{ fw.chip_type }} · {{ fw.filename }}</div>
+                        {% if fw.sha256 %}<div class="small text-muted font-mono">SHA256: {{ fw.sha256[:16] }}...</div>{% endif %}
+                        {% if fw.description %}<div class="small mt-1">{{ fw.description }}</div>{% endif %}
+                        <div class="mt-2 d-flex gap-2 flex-wrap">
+                            <a href="/ota/{{ fw.filename }}" class="btn btn-sm btn-outline-secondary">下載</a>
+                            {% if not current_user or current_user.has_role('admin') %}
+                                {% if not fw.is_active %}
+                                <form method="POST" action="/firmware/set_latest/{{ fw.id }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-primary">設為最新</button>
+                                </form>
                                 {% endif %}
-                            </div>
-                        </li>
-                        {% endfor %}
-                    </ul>
-                </div>
+                                <form method="POST" action="/firmware/delete/{{ fw.id }}" onsubmit="return confirm('確定要刪除嗎?');">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">刪除</button>
+                                </form>
+                            {% endif %}
+                        </div>
+                    </li>
+                    {% endfor %}
+                </ul>
             </div>
         </div>
     </div>
 </div>
+
+<!-- 單一共享 OTA 推送 Modal（取代原本迴圈內重複產生的多個 Modal） -->
+<div class="modal fade" id="sharedPushModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">推送 OTA 更新 - <span id="pushDeviceMac" class="font-mono"></span></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="關閉"></button>
+            </div>
+            <form method="POST" id="pushOtaForm">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="modal-body">
+                    <p class="mb-1 small">目前版本：<strong id="pushCurrentVersion" class="font-mono"></strong></p>
+                    <p class="small">晶片類型：<strong id="pushDeviceChip"></strong>（僅顯示相容韌體）</p>
+                    <label class="form-label small fw-semibold" for="pushVersionSelect">選擇要推送的版本</label>
+                    <select name="version" id="pushVersionSelect" class="form-select" required></select>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                    <button type="submit" class="btn btn-blynk">確認推送</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script type="application/json" id="firmwaresCatalog">
+{{ firmwares | map(attribute='version') | list | tojson }}
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    const firmwares = [
+        {% for fw in firmwares %}
+        { version: {{ fw.version | tojson }}, chip_type: {{ (fw.chip_type or '')|upper | tojson }}, filename: {{ fw.filename | tojson }} },
+        {% endfor %}
+    ];
+    const modalEl = document.getElementById('sharedPushModal');
+    if (!modalEl) return;
+    const modal = new bootstrap.Modal(modalEl);
+
+    document.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-push-ota');
+        if (!btn) return;
+        const chip = btn.dataset.deviceChip || '';
+        document.getElementById('pushDeviceMac').textContent = btn.dataset.deviceMac || '';
+        document.getElementById('pushCurrentVersion').textContent = btn.dataset.deviceVersion || 'N/A';
+        document.getElementById('pushDeviceChip').textContent = chip || 'UNKNOWN';
+        document.getElementById('pushOtaForm').action = `/device/push_update/${btn.dataset.deviceId}`;
+
+        const sel = document.getElementById('pushVersionSelect');
+        sel.textContent = '';
+        const opt0 = document.createElement('option');
+        opt0.value = '';
+        opt0.textContent = '-- 選擇相容版本 --';
+        sel.appendChild(opt0);
+
+        firmwares.filter(f => f.chip_type === chip).forEach(fw => {
+            const opt = document.createElement('option');
+            opt.value = fw.version;
+            opt.textContent = `v${fw.version} (${fw.chip_type}) - ${fw.filename}`;
+            sel.appendChild(opt);
+        });
+        modal.show();
+    });
+})();
+</script>
 {% endblock %}

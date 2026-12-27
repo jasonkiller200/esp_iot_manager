@@ -21,6 +21,12 @@ from app.response_utils import error_response
 from app.models.device import Device
 from app.models.datastream import DataStream, DataPoint, HourlyAggregate
 from app.models.command import DeviceCommand
+from app.models.dashboard_layout import DashboardTemplate, DeviceLayout
+from app.validators.layout_schema import (
+    LayoutValidationError,
+    validate_and_normalize_layout,
+    build_auto_layout,
+)
 from app.time_utils import (
     now_taipei_naive,
     ensure_taipei_naive,
@@ -459,6 +465,7 @@ def delete_device(device_mac):
     device = Device.query.filter_by(mac=device_mac).first_or_404()
 
     try:
+        DeviceLayout.query.filter_by(device_mac=device_mac).delete()
         DeviceCommand.query.filter_by(device_mac=device_mac).delete()
         DataPoint.query.filter_by(device_mac=device_mac).delete()
         HourlyAggregate.query.filter_by(device_mac=device_mac).delete()
@@ -717,6 +724,292 @@ def live_dashboard():
     """即時全螢幕儀表板"""
     devices = Device.query.order_by(Device.last_seen.desc()).all()
     return render_template("live_dashboard.html", devices=devices)
+
+
+# ==================== Blynk 自由排版 Layout & Template API ====================
+
+
+@dashboard_bp.route("/api/device/<device_mac>/data", methods=["GET"])
+@require_role("viewer")
+def api_device_data_batch(device_mac):
+    """批次多 Pin 歷史查詢（供 SuperChart 單次請求載入多條曲線）"""
+    raw_pins = (request.args.get("pins") or "").strip()
+    pins = [p.strip() for p in raw_pins.split(",") if p.strip()][:8]
+    if not pins:
+        return jsonify({})
+
+    hours = _parse_bounded_int(request.args.get("hours"), 24, 1, 720)
+    limit = _parse_bounded_int(request.args.get("limit"), 500, 1, 2000)
+    if hours is None or limit is None:
+        return error_response(
+            "hours and limit must be integers",
+            code="INVALID_ARGUMENT",
+            http_status=400,
+        )
+
+    source = (request.args.get("source") or "auto").strip().lower()
+    if source == "auto":
+        source = "hourly" if hours > 24 else "raw"
+
+    cutoff = now_taipei_naive() - timedelta(hours=hours)
+    result = {pin: [] for pin in pins}
+
+    if source == "hourly":
+        rows = (
+            HourlyAggregate.query.filter(
+                HourlyAggregate.device_mac == device_mac,
+                HourlyAggregate.pin.in_(pins),
+                HourlyAggregate.hour_bucket >= cutoff,
+            )
+            .order_by(HourlyAggregate.hour_bucket.asc())
+            .limit(limit * len(pins))
+            .all()
+        )
+        for r in rows:
+            if len(result[r.pin]) < limit:
+                result[r.pin].append(
+                    {
+                        "timestamp": format_taipei_iso(r.hour_bucket),
+                        "value": r.avg_value,
+                        "min": r.min_value,
+                        "max": r.max_value,
+                        "count": r.count,
+                    }
+                )
+        return jsonify({"source": "hourly", "series": result})
+
+    rows = (
+        DataPoint.query.filter(
+            DataPoint.device_mac == device_mac,
+            DataPoint.pin.in_(pins),
+            DataPoint.timestamp >= cutoff,
+        )
+        .order_by(DataPoint.timestamp.asc())
+        .limit(limit * len(pins))
+        .all()
+    )
+    for dp in rows:
+        if len(result[dp.pin]) < limit:
+            result[dp.pin].append(
+                {
+                    "timestamp": format_taipei_iso(dp.timestamp),
+                    "value": dp.value,
+                }
+            )
+    return jsonify({"source": "raw", "series": result})
+
+
+@dashboard_bp.route("/api/device/<device_mac>/layout", methods=["GET"])
+@require_role("viewer")
+def api_get_device_layout(device_mac):
+    """取得設備儀表板排版（優先順序：單設備自訂 -> 晶片預設樣板 -> 自動生成）"""
+    device = Device.query.filter_by(mac=device_mac).first_or_404()
+
+    custom = DeviceLayout.query.filter_by(device_mac=device_mac).first()
+    if custom:
+        return jsonify(custom.to_dict())
+
+    if device.chip_type:
+        tpl = DashboardTemplate.query.filter_by(
+            chip_type=device.chip_type.upper(), is_default_for_chip=True
+        ).first()
+        if tpl:
+            return jsonify(
+                {
+                    "device_mac": device_mac,
+                    "template_id": tpl.id,
+                    "template_name": tpl.name,
+                    "source": "template",
+                    "version": 0,
+                    "schema_version": tpl.schema_version,
+                    "updated_by": tpl.updated_by,
+                    "updated_at": format_taipei_iso(tpl.updated_at),
+                    "layout": tpl.get_layout(),
+                }
+            )
+
+    datastreams = DataStream.query.filter_by(device_mac=device_mac).all()
+    return jsonify(
+        {
+            "device_mac": device_mac,
+            "template_id": None,
+            "source": "auto",
+            "version": 0,
+            "schema_version": 1,
+            "updated_by": None,
+            "updated_at": None,
+            "layout": build_auto_layout(datastreams),
+        }
+    )
+
+
+@dashboard_bp.route("/api/device/<device_mac>/layout", methods=["PUT"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
+@require_write_token("operator")
+def api_save_device_layout(device_mac):
+    """儲存單一設備自訂排版（含嚴格 Schema 驗證與 version 樂觀鎖）"""
+    Device.query.filter_by(mac=device_mac).first_or_404()
+    body = request.get_json(silent=True) or {}
+    raw_layout = body.get("layout", body)
+    expected_version = body.get("expected_version")
+
+    try:
+        normalized = validate_and_normalize_layout(raw_layout)
+    except LayoutValidationError as exc:
+        return error_response(str(exc), code="INVALID_LAYOUT", http_status=400)
+
+    row = DeviceLayout.query.filter_by(device_mac=device_mac).first()
+    if row is None:
+        if expected_version not in (None, 0):
+            return error_response(
+                "layout version conflict", code="CONFLICT", http_status=409
+            )
+        row = DeviceLayout(
+            device_mac=device_mac,
+            layout_json=json.dumps(normalized, ensure_ascii=False),
+            schema_version=1,
+            version=1,
+            updated_by=_request_actor(),
+        )
+        db.session.add(row)
+    else:
+        if expected_version is not None and int(expected_version) != row.version:
+            return error_response(
+                "排版已被其他人更新，請重新整理後再儲存",
+                code="CONFLICT",
+                http_status=409,
+                extra={"current_version": row.version},
+            )
+        row.layout_json = json.dumps(normalized, ensure_ascii=False)
+        row.version += 1
+        row.updated_by = _request_actor()
+        row.updated_at = now_taipei_naive()
+
+    db.session.commit()
+    return jsonify({"status": "ok", **row.to_dict()})
+
+
+@dashboard_bp.route("/api/device/<device_mac>/layout", methods=["DELETE"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
+@require_write_token("operator")
+def api_reset_device_layout(device_mac):
+    """重設設備排版（刪除自訂排版，退回預設樣板或自動生成）"""
+    Device.query.filter_by(mac=device_mac).first_or_404()
+    DeviceLayout.query.filter_by(device_mac=device_mac).delete()
+    db.session.commit()
+    return jsonify({"status": "ok"})
+
+
+@dashboard_bp.route("/api/device/<device_mac>/layout/apply-template", methods=["POST"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
+@require_write_token("operator")
+def api_apply_template_to_device(device_mac):
+    """套用指定樣板至該設備"""
+    Device.query.filter_by(mac=device_mac).first_or_404()
+    body = request.get_json(silent=True) or {}
+    template_id = body.get("template_id")
+    if not template_id:
+        return error_response("template_id is required", code="INVALID_ARGUMENT", http_status=400)
+
+    tpl = db.session.get(DashboardTemplate, int(template_id))
+    if not tpl:
+        return error_response("template not found", code="NOT_FOUND", http_status=404)
+
+    row = DeviceLayout.query.filter_by(device_mac=device_mac).first()
+    if row is None:
+        row = DeviceLayout(
+            device_mac=device_mac,
+            template_id=tpl.id,
+            layout_json=tpl.layout_json,
+            schema_version=tpl.schema_version,
+            version=1,
+            updated_by=_request_actor(),
+        )
+        db.session.add(row)
+    else:
+        row.template_id = tpl.id
+        row.layout_json = tpl.layout_json
+        row.version += 1
+        row.updated_by = _request_actor()
+        row.updated_at = now_taipei_naive()
+
+    db.session.commit()
+    return jsonify({"status": "ok", **row.to_dict()})
+
+
+@dashboard_bp.route("/api/templates", methods=["GET"])
+@require_role("viewer")
+def api_list_templates():
+    """列出可用儀表板樣板"""
+    chip_type = (request.args.get("chip_type") or "").strip().upper()
+    query = DashboardTemplate.query
+    if chip_type:
+        query = query.filter(
+            (DashboardTemplate.chip_type == chip_type)
+            | (DashboardTemplate.chip_type.is_(None))
+            | (DashboardTemplate.chip_type == "")
+        )
+    rows = query.order_by(DashboardTemplate.updated_at.desc()).all()
+    return jsonify([r.to_dict(include_layout=False) for r in rows])
+
+
+@dashboard_bp.route("/api/templates", methods=["POST"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
+@require_write_token("operator")
+def api_create_template():
+    """新增儀表板樣板（設為晶片預設樣板需 Admin 權限）"""
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "").strip()[:80]
+    if not name:
+        return error_response("name is required", code="INVALID_ARGUMENT", http_status=400)
+
+    if DashboardTemplate.query.filter_by(name=name).first():
+        return error_response("樣板名稱已存在", code="CONFLICT", http_status=409)
+
+    try:
+        normalized = validate_and_normalize_layout(body.get("layout"))
+    except LayoutValidationError as exc:
+        return error_response(str(exc), code="INVALID_LAYOUT", http_status=400)
+
+    chip_type = str(body.get("chip_type") or "").strip().upper()[:20] or None
+    is_default = bool(body.get("is_default_for_chip", False))
+
+    user = get_current_user()
+    if is_default and user and not user.has_role("admin"):
+        return error_response(
+            "僅 Admin 可設定晶片預設樣板", code="FORBIDDEN", http_status=403
+        )
+
+    if is_default and chip_type:
+        DashboardTemplate.query.filter_by(chip_type=chip_type).update(
+            {"is_default_for_chip": False}
+        )
+
+    tpl = DashboardTemplate(
+        name=name,
+        description=str(body.get("description") or "").strip()[:255],
+        chip_type=chip_type,
+        is_default_for_chip=is_default,
+        layout_json=json.dumps(normalized, ensure_ascii=False),
+        schema_version=1,
+        updated_by=_request_actor(),
+    )
+    db.session.add(tpl)
+    db.session.commit()
+    return jsonify({"status": "ok", "template": tpl.to_dict()}), 201
+
+
+@dashboard_bp.route("/api/templates/<int:tpl_id>", methods=["DELETE"])
+@rate_limit("dashboard_write", "DASHBOARD_WRITE_RATE_LIMIT_MAX", 180)
+@require_write_token("admin")
+def api_delete_template(tpl_id):
+    """刪除儀表板樣板（僅 Admin）"""
+    tpl = db.session.get(DashboardTemplate, tpl_id)
+    if not tpl:
+        return error_response("template not found", code="NOT_FOUND", http_status=404)
+    db.session.delete(tpl)
+    db.session.commit()
+    return jsonify({"status": "ok"})
 
 
 # ==================== WebSocket Events ====================
